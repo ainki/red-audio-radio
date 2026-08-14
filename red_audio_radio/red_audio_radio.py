@@ -90,6 +90,7 @@ class RedAudioRadio(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self._pending_break_tracks: dict[int, set[int]] = {}
+        self._break_in_progress: set[int] = set()
         self._pre_break_volume: dict[int, int] = {}
         self.config = Config.get_conf(self, identifier=2310625601, force_registration=True)
         self.config.register_guild(
@@ -1041,6 +1042,9 @@ class RedAudioRadio(commands.Cog):
         if not settings["enabled"]:
             return
 
+        if guild.id in self._break_in_progress or self._pending_break_tracks.get(guild.id):
+            return
+
         player = lavalink.get_player(guild.id)
         autoplay_enabled = await self._audio_autoplay_enabled(guild)
         if not player.queue and not autoplay_enabled:
@@ -1057,6 +1061,7 @@ class RedAudioRadio(commands.Cog):
                 await self.config.guild(guild).break_counter.set(break_counter)
             else:
                 break_triggered = True
+                self._break_in_progress.add(guild.id)
                 next_break = self._pick_break_interval(min_songs_until_break, max_songs_until_break)
                 await self.config.guild(guild).break_counter.set(next_break)
 
@@ -1065,31 +1070,34 @@ class RedAudioRadio(commands.Cog):
             await self._enqueue_injected_tracks(guild, player, standalone_tracks)
             return
 
-        ad_count = min(len(settings["ad_urls"]), self._pick_target_ads(settings))
-        if ad_count <= 0:
-            return
+        try:
+            ad_count = min(len(settings["ad_urls"]), self._pick_target_ads(settings))
+            if ad_count <= 0:
+                return
 
-        break_jingles_enabled = settings["break_jingles_enabled"] and bool(settings["jingle_urls"])
+            break_jingles_enabled = settings["break_jingles_enabled"] and bool(settings["jingle_urls"])
 
-        queued_tracks = []
-        seen_posters = set()
+            queued_tracks = []
+            seen_posters = set()
 
-        if break_jingles_enabled:
-            queued_tracks.extend(await self._collect_break_jingle(guild, player))
+            if break_jingles_enabled:
+                queued_tracks.extend(await self._collect_break_jingle(guild, player))
 
-        queued_tracks.extend(
-            await self._collect_pool_tracks(
-                guild, "ad_urls", ad_count, seen_posters, player, False
+            queued_tracks.extend(
+                await self._collect_pool_tracks(
+                    guild, "ad_urls", ad_count, seen_posters, player, False
+                )
             )
-        )
 
-        if break_jingles_enabled:
-            queued_tracks.extend(await self._collect_break_jingle(guild, player))
+            if break_jingles_enabled:
+                queued_tracks.extend(await self._collect_break_jingle(guild, player))
 
-        if not queued_tracks:
-            return
+            if not queued_tracks:
+                return
 
-        await self._enqueue_injected_tracks(guild, player, queued_tracks, is_break=True)
+            await self._enqueue_injected_tracks(guild, player, queued_tracks, is_break=True)
+        finally:
+            self._break_in_progress.discard(guild.id)
 
     @commands.command()
     async def mycom(self, ctx):
