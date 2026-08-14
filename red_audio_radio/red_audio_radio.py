@@ -89,7 +89,7 @@ class RedAudioRadio(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
-        self._pending_break_tracks: dict[int, int] = {}
+        self._pending_break_tracks: dict[int, set[int]] = {}
         self._pre_break_volume: dict[int, int] = {}
         self.config = Config.get_conf(self, identifier=2310625601, force_registration=True)
         self.config.register_guild(
@@ -491,13 +491,27 @@ class RedAudioRadio(commands.Cog):
         }
 
     async def _enqueue_injected_tracks(
-        self, guild: discord.Guild, player: lavalink.Player, tracks: list
+        self,
+        guild: discord.Guild,
+        player: lavalink.Player,
+        tracks: list,
+        is_break: bool = False,
     ) -> None:
         if not tracks:
             return
 
-        self._pending_break_tracks[guild.id] = self._pending_break_tracks.get(guild.id, 0) + len(tracks)
+        if is_break and len(tracks) > 1:
+            has_boundary_jingles = (
+                tracks[0].extras.get("red_audio_radio_jingle")
+                and tracks[-1].extras.get("red_audio_radio_jingle")
+            )
+            if has_boundary_jingles:
+                tracks[0].extras["red_audio_radio_volume_start"] = True
+                tracks[-1].extras["red_audio_radio_volume_end"] = True
+
+        pending_tracks = self._pending_break_tracks.setdefault(guild.id, set())
         for break_track in reversed(tracks):
+            pending_tracks.add(id(break_track))
             player.queue.insert(0, break_track)
 
         if not player.is_playing:
@@ -779,8 +793,7 @@ class RedAudioRadio(commands.Cog):
         if not queued_tracks:
             return await self._safe_ctx_send(ctx, "None of the configured adbreak tracks could be played.")
 
-        await self._apply_break_volume(ctx.guild, player, settings)
-        await self._enqueue_injected_tracks(ctx.guild, player, queued_tracks)
+        await self._enqueue_injected_tracks(ctx.guild, player, queued_tracks, is_break=True)
         await self._safe_ctx_send(ctx, f"Inserted an adbreak with {len(queued_tracks)} track(s).")
 
     @adbreak.command(name="toggle")
@@ -982,19 +995,38 @@ class RedAudioRadio(commands.Cog):
         await self._safe_ctx_send(ctx, f"Break counter reset. Next break in {next_break} song(s).")
 
     @commands.Cog.listener()
+    async def on_red_audio_track_start(
+        self, guild: discord.Guild, track: lavalink.Track, requester: discord.Member
+    ):
+        if not guild or not track:
+            return
+
+        extras = getattr(track, "extras", {}) or {}
+        if not extras.get("red_audio_radio_volume_start"):
+            return
+
+        settings = await self.config.guild(guild).all()
+        try:
+            player = lavalink.get_player(guild.id)
+        except Exception:
+            return
+        await self._apply_break_volume(guild, player, settings)
+
+    @commands.Cog.listener()
     async def on_red_audio_track_end(
         self, guild: discord.Guild, track: lavalink.Track, requester: discord.Member
     ):
         if not guild or not track:
             return
 
-        pending_break_tracks = self._pending_break_tracks.get(guild.id, 0)
-        if pending_break_tracks > 0:
-            remaining_tracks = pending_break_tracks - 1
-            if remaining_tracks > 0:
-                self._pending_break_tracks[guild.id] = remaining_tracks
-            else:
+        pending_tracks = self._pending_break_tracks.get(guild.id)
+        if pending_tracks is not None and id(track) in pending_tracks:
+            pending_tracks.discard(id(track))
+            if not pending_tracks:
                 self._pending_break_tracks.pop(guild.id, None)
+
+            extras = getattr(track, "extras", {}) or {}
+            if extras.get("red_audio_radio_volume_end"):
                 await self._restore_break_volume(guild)
             return
 
@@ -1057,8 +1089,7 @@ class RedAudioRadio(commands.Cog):
         if not queued_tracks:
             return
 
-        await self._apply_break_volume(guild, player, settings)
-        await self._enqueue_injected_tracks(guild, player, queued_tracks)
+        await self._enqueue_injected_tracks(guild, player, queued_tracks, is_break=True)
 
     @commands.command()
     async def mycom(self, ctx):
