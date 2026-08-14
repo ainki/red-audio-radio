@@ -744,6 +744,45 @@ class RedAudioRadio(commands.Cog):
             embed.add_field(name="Between-Song Jingle", value="\n".join(standalone_lines), inline=False)
         await self._safe_ctx_send(ctx, embed=embed)
 
+    @adbreak.command(name="now")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_now(self, ctx: commands.Context):
+        """Insert an adbreak immediately without changing the countdown."""
+        try:
+            player = lavalink.get_player(ctx.guild.id)
+        except Exception:
+            player = None
+
+        if player is None or getattr(player, "channel", None) is None:
+            return await self._safe_ctx_send(ctx, "I am not connected to a voice channel.")
+
+        settings = await self.config.guild(ctx.guild).all()
+        ad_count = min(len(settings["ad_urls"]), self._pick_target_ads(settings))
+        if ad_count <= 0:
+            return await self._safe_ctx_send(ctx, "No playable ads are configured for an adbreak.")
+
+        break_jingles_enabled = settings["break_jingles_enabled"] and bool(settings["jingle_urls"])
+        queued_tracks = []
+        seen_posters = set()
+
+        if break_jingles_enabled:
+            queued_tracks.extend(await self._collect_break_jingle(ctx.guild, player))
+        queued_tracks.extend(
+            await self._collect_pool_tracks(
+                ctx.guild, "ad_urls", ad_count, seen_posters, player, False
+            )
+        )
+        if break_jingles_enabled:
+            queued_tracks.extend(await self._collect_break_jingle(ctx.guild, player))
+
+        if not queued_tracks:
+            return await self._safe_ctx_send(ctx, "None of the configured adbreak tracks could be played.")
+
+        await self._apply_break_volume(ctx.guild, player, settings)
+        await self._enqueue_injected_tracks(ctx.guild, player, queued_tracks)
+        await self._safe_ctx_send(ctx, f"Inserted an adbreak with {len(queued_tracks)} track(s).")
+
     @adbreak.command(name="toggle")
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
