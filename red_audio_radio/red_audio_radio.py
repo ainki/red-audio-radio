@@ -969,8 +969,6 @@ class RedAudioRadio(commands.Cog):
         try:
             downloaded_path = await self._download_media(ctx.guild, source_url)
             track = await self._resolve_track(ctx.guild, str(downloaded_path))
-            if track is None:
-                raise ValueError("Red Audio could not resolve the downloaded file.")
 
             entries = await self.config.guild(ctx.guild).get_attr(key)()
             entry = self._build_pool_entry(str(downloaded_path), track)
@@ -991,11 +989,22 @@ class RedAudioRadio(commands.Cog):
 
         if progress_message is not None:
             with contextlib.suppress(discord.HTTPException, aiohttp.ClientError, OSError):
+                resolution_note = ""
+                if track is None:
+                    resolution_note = " (will resolve when played)"
                 await progress_message.edit(
-                    content=f"Stored {label.lower()} #{len(entries)}: {self._entry_title(entries[-1])}"
+                    content=(
+                        f"Stored {label.lower()} #{len(entries)}: "
+                        f"{self._entry_title(entries[-1])}{resolution_note}"
+                    )
                 )
         else:
-            await self._safe_ctx_send(ctx, f"Stored {label.lower()} #{len(entries)}: {self._entry_title(entries[-1])}")
+            resolution_note = " (will resolve when played)" if track is None else ""
+            await self._safe_ctx_send(
+                ctx,
+                f"Stored {label.lower()} #{len(entries)}: "
+                f"{self._entry_title(entries[-1])}{resolution_note}",
+            )
 
     @adbreak_download.command(name="ad")
     @commands.guild_only()
