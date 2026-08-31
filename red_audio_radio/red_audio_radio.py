@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
+import mimetypes
 from pathlib import Path
 import random
+import re
 from types import SimpleNamespace
 from typing import Optional
 from urllib.parse import unquote, urlparse
@@ -12,7 +15,7 @@ import aiohttp
 import discord
 import lavalink
 
-from redbot.core import Config, commands
+from redbot.core import Config, commands, data_manager
 
 try:
     from redbot.cogs.audio.audio_dataclasses import Query
@@ -21,6 +24,11 @@ except Exception:  # pragma: no cover - audio may not be loaded yet
 
 
 log = logging.getLogger("red.red_audio_radio")
+
+DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024
+DOWNLOAD_CHUNK_SIZE = 1024 * 256
+DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=300, connect=30, sock_read=60)
+DOWNLOAD_USER_AGENT = "red-audio-radio/1.0"
 
 
 class AdbreakListView(discord.ui.View):
@@ -209,6 +217,79 @@ class RedAudioRadio(commands.Cog):
             return str(candidate_path.resolve())
 
         return source
+
+    def _download_directory(self, guild: discord.Guild) -> Path:
+        directory = data_manager.cog_data_path(self) / "downloads" / str(guild.id)
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def _download_filename(self, response: aiohttp.ClientResponse, source_url: str) -> str:
+        content_disposition = response.headers.get("Content-Disposition", "")
+        filename_match = re.search(
+            r"filename\*?=(?:UTF-8''|\")?([^\";]+)", content_disposition, re.IGNORECASE
+        )
+        if filename_match:
+            filename = unquote(filename_match.group(1).strip().strip('"'))
+        else:
+            filename = Path(unquote(urlparse(source_url).path)).name
+
+        filename = re.sub(r"[^A-Za-z0-9._-]+", "_", filename).strip("._")
+        if not filename:
+            filename = "downloaded-audio"
+
+        suffix = Path(filename).suffix.lower()
+        content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if not suffix:
+            suffix = mimetypes.guess_extension(content_type) or ".audio"
+            filename += suffix
+
+        digest = hashlib.sha256(source_url.encode("utf-8")).hexdigest()[:12]
+        stem = Path(filename).stem[:80] or "downloaded-audio"
+        return f"{stem}-{digest}{suffix}"
+
+    async def _download_media(self, guild: discord.Guild, source_url: str) -> Path:
+        parsed = urlparse(source_url.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("Downloads require a direct HTTP(S) media URL.")
+
+        async with aiohttp.ClientSession(
+            timeout=DOWNLOAD_TIMEOUT,
+            headers={"User-Agent": DOWNLOAD_USER_AGENT},
+        ) as session:
+            async with session.get(source_url, allow_redirects=True) as response:
+                final_url = str(response.url)
+                final_parsed = urlparse(final_url)
+                if final_parsed.scheme not in {"http", "https"}:
+                    raise ValueError("The download redirected to an unsupported URL scheme.")
+                response.raise_for_status()
+
+                content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                if content_type in {"text/html", "application/xhtml+xml", "application/json"}:
+                    raise ValueError("The URL returned a web page or JSON instead of media.")
+
+                content_length = response.headers.get("Content-Length")
+                if content_length and int(content_length) > DOWNLOAD_MAX_BYTES:
+                    raise ValueError("The download exceeds the 100 MB size limit.")
+
+                directory = self._download_directory(guild)
+                target = directory / self._download_filename(response, final_url)
+                temporary = target.with_name(f".{target.name}.part")
+                bytes_written = 0
+                try:
+                    with temporary.open("wb") as file_handle:
+                        async for chunk in response.content.iter_chunked(DOWNLOAD_CHUNK_SIZE):
+                            bytes_written += len(chunk)
+                            if bytes_written > DOWNLOAD_MAX_BYTES:
+                                raise ValueError("The download exceeds the 100 MB size limit.")
+                            file_handle.write(chunk)
+
+                    if bytes_written == 0:
+                        raise ValueError("The download was empty.")
+                    temporary.replace(target)
+                    return target
+                except Exception:
+                    temporary.unlink(missing_ok=True)
+                    raise
 
     def _format_pool_line(self, index: int, entry, max_chars: int = 120) -> str:
         # Keep list lines compact so pages consistently fit Discord character limits.
@@ -873,6 +954,62 @@ class RedAudioRadio(commands.Cog):
             return await self._safe_ctx_send(ctx, "Adbreak volume must be between 1 and 150.")
         await self.config.guild(ctx.guild).adbreak_volume.set(volume)
         await self._safe_ctx_send(ctx, f"Adbreak volume set to {volume}.")
+
+    @adbreak.group(name="download", invoke_without_command=True)
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_download(self, ctx: commands.Context):
+        """Download a direct media URL into the ad or jingle pool."""
+        await self._safe_ctx_send(ctx, "Use `adbreak download ad <url>` or `adbreak download jingle <url>`.")
+
+    async def _download_and_store(self, ctx: commands.Context, source_url: str, key: str, label: str):
+        source_url = source_url.strip()
+        progress_message = await self._safe_ctx_send(ctx, f"Downloading {label.lower()} media...")
+        downloaded_path = None
+        try:
+            downloaded_path = await self._download_media(ctx.guild, source_url)
+            track = await self._resolve_track(ctx.guild, str(downloaded_path))
+            if track is None:
+                raise ValueError("Red Audio could not resolve the downloaded file.")
+
+            entries = await self.config.guild(ctx.guild).get_attr(key)()
+            entry = self._build_pool_entry(str(downloaded_path), track)
+            entry.update({"managed_file": True, "source_url": source_url})
+            entries.append(entry)
+            await self.config.guild(ctx.guild).get_attr(key).set(entries)
+        except (aiohttp.ClientError, OSError, ValueError) as exc:
+            if downloaded_path is not None:
+                downloaded_path.unlink(missing_ok=True)
+            await self._safe_ctx_send(ctx, f"Could not download {label.lower()}: {exc}")
+            return
+        except Exception:
+            if downloaded_path is not None:
+                downloaded_path.unlink(missing_ok=True)
+            log.exception("Unexpected error while downloading %s for guild %s", label.lower(), ctx.guild.id)
+            await self._safe_ctx_send(ctx, f"Could not download {label.lower()} due to an unexpected error.")
+            return
+
+        if progress_message is not None:
+            with contextlib.suppress(discord.HTTPException, aiohttp.ClientError, OSError):
+                await progress_message.edit(
+                    content=f"Stored {label.lower()} #{len(entries)}: {self._entry_title(entries[-1])}"
+                )
+        else:
+            await self._safe_ctx_send(ctx, f"Stored {label.lower()} #{len(entries)}: {self._entry_title(entries[-1])}")
+
+    @adbreak_download.command(name="ad")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_download_ad(self, ctx: commands.Context, *, source_url: str):
+        """Download a direct media URL and add it to the ad pool."""
+        await self._download_and_store(ctx, source_url, "ad_urls", "ad")
+
+    @adbreak_download.command(name="jingle")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_download_jingle(self, ctx: commands.Context, *, source_url: str):
+        """Download a direct media URL and add it to the jingle pool."""
+        await self._download_and_store(ctx, source_url, "jingle_urls", "jingle")
 
     @adbreak.command(name="add")
     @commands.guild_only()

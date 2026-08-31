@@ -13,14 +13,16 @@ Basic usage:
 
 1. `[p]adbreak add <youtube-url|stream-url|/absolute/path/to/file.mp3>`
 2. `[p]adbreak addjingle <youtube-url|stream-url|/absolute/path/to/file.mp3>`
-3. `[p]adbreak interval 2 5`
-4. `[p]adbreak adcount 1 3`
-5. `[p]adbreak jinglechance 25`
-6. `[p]adbreak breakjingles true`
-7. `[p]adbreak volume 120`
-8. `[p]adbreak toggle`
-9. `[p]adbreak list`
-10. `[p]adbreak list jingles`
+3. `[p]adbreak download ad <direct-media-url>`
+4. `[p]adbreak download jingle <direct-media-url>`
+5. `[p]adbreak interval 2 5`
+6. `[p]adbreak adcount 1 3`
+7. `[p]adbreak jinglechance 25`
+8. `[p]adbreak breakjingles true`
+9. `[p]adbreak volume 120`
+10. `[p]adbreak toggle`
+11. `[p]adbreak list`
+12. `[p]adbreak list jingles`
   
 Behavior notes:
 
@@ -31,7 +33,10 @@ Behavior notes:
 5. `adbreak volume 120` sets the playback volume used during ad breaks, from 1 to 150, and restores the previous volume when the break ends.
 6. `adbreak list` shows the ad pool only.
 7. `adbreak list jingles` shows the jingle pool only.
-8. Local files are accepted when you pass a filesystem path to a file Red Audio/Lavalink can decode. If a `file://` URI is provided, it is converted back to a filesystem path before lookup.
+9. Download commands accept direct HTTP(S) media URLs only. They do not extract audio from YouTube or other media pages.
+10. Downloads are limited to 100 MB and are stored in the cog's managed data directory for the guild. MP3, MP4, and other formats are supported when Red Audio/Lavalink can decode them.
+11. Downloaded files are retained when their adbreak entry is removed. A future cleanup command can remove unused downloaded files.
+12. Local files are accepted when you pass a filesystem path to a file Red Audio/Lavalink can decode. If a `file://` URI is provided, it is converted back to a filesystem path before lookup.
 
 Library maintenance commands:
 
