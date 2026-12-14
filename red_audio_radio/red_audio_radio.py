@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import contextlib
+import asyncio
 import hashlib
 import logging
 import mimetypes
 from pathlib import Path
 import random
 import re
+import tempfile
 from types import SimpleNamespace
 from typing import Optional
 from urllib.parse import unquote, urlparse
@@ -14,6 +16,7 @@ from urllib.parse import unquote, urlparse
 import aiohttp
 import discord
 import lavalink
+import yt_dlp
 
 from redbot.core import Config, commands
 
@@ -251,10 +254,49 @@ class RedAudioRadio(commands.Cog):
         stem = Path(filename).stem[:80] or "downloaded-audio"
         return f"{stem}-{digest}{suffix}"
 
+    def _download_page_media(self, directory: Path, source_url: str) -> Path:
+        def check_size(status):
+            size = max(status.get("downloaded_bytes") or 0, status.get("total_bytes") or 0,
+                       status.get("total_bytes_estimate") or 0)
+            if size > DOWNLOAD_MAX_BYTES:
+                raise ValueError("The download exceeds the 100 MB size limit.")
+
+        with tempfile.TemporaryDirectory(dir=directory, prefix=".download-") as temp_dir:
+            options = {
+                "format": "bestaudio/best",
+                "noplaylist": True,
+                "max_filesize": DOWNLOAD_MAX_BYTES,
+                "socket_timeout": 60,
+                "outtmpl": str(Path(temp_dir) / "media.%(ext)s"),
+                "progress_hooks": [check_size],
+                "quiet": True,
+                "no_warnings": True,
+            }
+            try:
+                with yt_dlp.YoutubeDL(options) as downloader:
+                    downloader.extract_info(source_url, download=True)
+            except yt_dlp.utils.DownloadError as exc:
+                raise ValueError(f"Could not extract media: {exc}") from exc
+            files = [path for path in Path(temp_dir).iterdir() if path.is_file()]
+            if len(files) != 1 or not 0 < files[0].stat().st_size <= DOWNLOAD_MAX_BYTES:
+                raise ValueError("The extracted media is empty, too large, or incomplete.")
+            # Use a unique name so a failed registration cannot delete an existing download.
+            with tempfile.NamedTemporaryFile(dir=directory, prefix="media-", suffix=files[0].suffix, delete=False) as target:
+                target_path = Path(target.name)
+            try:
+                files[0].replace(target_path)
+            except Exception:
+                target_path.unlink(missing_ok=True)
+                raise
+            return target_path
+
     async def _download_media(self, guild: discord.Guild, source_url: str) -> Path:
         parsed = urlparse(source_url.strip())
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("Downloads require a direct HTTP(S) media URL.")
+
+        if (parsed.hostname or "").lower() in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"}:
+            return await asyncio.to_thread(self._download_page_media, self._download_directory(guild), source_url)
 
         async with aiohttp.ClientSession(
             timeout=DOWNLOAD_TIMEOUT,
@@ -265,11 +307,13 @@ class RedAudioRadio(commands.Cog):
                 final_parsed = urlparse(final_url)
                 if final_parsed.scheme not in {"http", "https"}:
                     raise ValueError("The download redirected to an unsupported URL scheme.")
-                response.raise_for_status()
+                if response.status >= 400:
+                    return await asyncio.to_thread(self._download_page_media, self._download_directory(guild), source_url)
 
                 content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
                 if content_type in {"text/html", "application/xhtml+xml", "application/json"}:
-                    raise ValueError("The URL returned a web page or JSON instead of media.")
+                    directory = self._download_directory(guild)
+                    return await asyncio.to_thread(self._download_page_media, directory, source_url)
 
                 content_length = response.headers.get("Content-Length")
                 if content_length and int(content_length) > DOWNLOAD_MAX_BYTES:

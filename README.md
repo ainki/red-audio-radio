@@ -33,7 +33,7 @@ Behavior notes:
 5. `adbreak volume 120` sets the playback volume used during ad breaks, from 1 to 150, and restores the previous volume when the break ends.
 6. `adbreak list` shows the ad pool only.
 7. `adbreak list jingles` shows the jingle pool only.
-9. Download commands accept direct HTTP(S) media URLs only. They do not extract audio from YouTube or other media pages.
+9. Download commands accept direct HTTP(S) media URLs and supported media pages, including YouTube, using yt-dlp. Only a single item is downloaded from a playlist URL. Some sites may require additional authentication or external tools supported by yt-dlp.
 10. Downloads are limited to 100 MB and stored under Red Audio's configured local files folder in `red-audio-radio/<guild ID>`. Existing downloads remain in their original location. MP3, MP4, and other formats are supported when Red Audio/Lavalink can decode them.
 11. Downloaded files are retained when their adbreak entry is removed. A future cleanup command can remove unused downloaded files.
 12. Local files are accepted when you pass a filesystem path to a file Red Audio/Lavalink can decode. If a `file://` URI is provided, it is converted back to a filesystem path before lookup.
