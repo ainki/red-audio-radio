@@ -15,7 +15,7 @@ import aiohttp
 import discord
 import lavalink
 
-from redbot.core import Config, commands, data_manager
+from redbot.core import Config, commands
 
 try:
     from redbot.cogs.audio.audio_dataclasses import Query
@@ -219,7 +219,11 @@ class RedAudioRadio(commands.Cog):
         return source
 
     def _download_directory(self, guild: discord.Guild) -> Path:
-        directory = data_manager.cog_data_path(self) / "downloads" / str(guild.id)
+        audio_cog = self._audio_cog()
+        local_folder = getattr(audio_cog, "local_folder_current_path", None)
+        if not local_folder:
+            raise ValueError("Red Audio's local files folder is unavailable. Load Audio and configure its local folder first.")
+        directory = Path(local_folder) / "red-audio-radio" / str(guild.id)
         directory.mkdir(parents=True, exist_ok=True)
         return directory
 

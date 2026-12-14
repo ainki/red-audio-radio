@@ -34,7 +34,7 @@ Behavior notes:
 6. `adbreak list` shows the ad pool only.
 7. `adbreak list jingles` shows the jingle pool only.
 9. Download commands accept direct HTTP(S) media URLs only. They do not extract audio from YouTube or other media pages.
-10. Downloads are limited to 100 MB and are stored in the cog's managed data directory for the guild. MP3, MP4, and other formats are supported when Red Audio/Lavalink can decode them.
+10. Downloads are limited to 100 MB and stored under Red Audio's configured local files folder in `red-audio-radio/<guild ID>`. Existing downloads remain in their original location. MP3, MP4, and other formats are supported when Red Audio/Lavalink can decode them.
 11. Downloaded files are retained when their adbreak entry is removed. A future cleanup command can remove unused downloaded files.
 12. Local files are accepted when you pass a filesystem path to a file Red Audio/Lavalink can decode. If a `file://` URI is provided, it is converted back to a filesystem path before lookup.
 
