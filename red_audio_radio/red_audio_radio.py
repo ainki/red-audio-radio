@@ -34,6 +34,7 @@ DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024
 DOWNLOAD_CHUNK_SIZE = 1024 * 256
 DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=300, connect=30, sock_read=60)
 DOWNLOAD_USER_AGENT = "red-audio-radio/1.0"
+RECENT_AD_LIMIT = 10
 
 
 class AdbreakListView(discord.ui.View):
@@ -113,6 +114,7 @@ class RedAudioRadio(commands.Cog):
         self.config.register_guild(
             enabled=False,
             ad_urls=[],
+            recent_ads=[],
             jingle_urls=[],
             ad_cursor=0,
             jingle_cursor=0,
@@ -535,6 +537,15 @@ class RedAudioRadio(commands.Cog):
     async def _pool_cursor(self, guild: discord.Guild, key: str) -> int:
         return await self.config.guild(guild).get_attr(self._cursor_key_for_pool(key))()
 
+    async def _selection_entries(self, guild: discord.Guild, key: str, entries: list) -> list:
+        entries = self._shuffled_entries(entries)
+        if key == "ad_urls":
+            recent = await self.config.guild(guild).recent_ads()
+            # Unseen ads first, then the least recently played; preserve randomness for ties.
+            positions = {url: index for index, url in enumerate(recent)}
+            entries.sort(key=lambda entry: positions.get(self._entry_url(entry), -1))
+        return entries
+
     async def _collect_pool_tracks(
         self,
         guild: discord.Guild,
@@ -550,8 +561,11 @@ class RedAudioRadio(commands.Cog):
 
         queued_tracks = []
 
-        for entry in self._shuffled_entries(entries):
+        selected_sources = set()
+        for entry in await self._selection_entries(guild, key, entries):
             track_url = self._entry_url(entry)
+            if track_url in selected_sources:
+                continue
             track = await self._resolve_track(guild, track_url)
             if track is None:
                 continue
@@ -562,7 +576,11 @@ class RedAudioRadio(commands.Cog):
             if poster_key:
                 seen_posters.add(poster_key)
 
-            queued_tracks.append(self._build_break_track(player, guild, track, is_jingle))
+            selected_sources.add(track_url)
+            track = self._build_break_track(player, guild, track, is_jingle)
+            if key == "ad_urls":
+                track.extras["red_audio_radio_source"] = track_url
+            queued_tracks.append(track)
             if len(queued_tracks) >= desired_count:
                 break
 
@@ -582,8 +600,11 @@ class RedAudioRadio(commands.Cog):
         preview_tracks = []
         scanned_count = 0
 
-        for entry in self._shuffled_entries(entries):
+        selected_sources = set()
+        for entry in await self._selection_entries(guild, key, entries):
             track_url = self._entry_url(entry)
+            if track_url in selected_sources:
+                continue
             scanned_count += 1
             track = await self._resolve_track(guild, track_url)
             if track is None:
@@ -594,6 +615,8 @@ class RedAudioRadio(commands.Cog):
                 continue
             if poster_key:
                 seen_posters.add(poster_key)
+
+            selected_sources.add(track_url)
 
             preview_tracks.append(
                 {
@@ -725,7 +748,7 @@ class RedAudioRadio(commands.Cog):
 
     def _poster_key(self, track) -> str:
         author = (getattr(track, "author", None) or "").strip().casefold()
-        if author:
+        if author and author not in {"unknown", "unknown artist", "unknown author"}:
             return author
 
         uri = (getattr(track, "uri", None) or "").strip().casefold()
@@ -1260,6 +1283,12 @@ class RedAudioRadio(commands.Cog):
             return
 
         extras = getattr(track, "extras", {}) or {}
+        if extras.get("red_audio_radio_ad") and not extras.get("red_audio_radio_jingle"):
+            source = extras.get("red_audio_radio_source")
+            if source:
+                recent = await self.config.guild(guild).recent_ads()
+                recent = [item for item in recent if item != source]
+                await self.config.guild(guild).recent_ads.set((recent + [source])[-RECENT_AD_LIMIT:])
         if not extras.get("red_audio_radio_ad") and not extras.get("red_audio_radio_jingle"):
             settings = await self.config.guild(guild).all()
             if settings["enabled"] and settings["time_interval_minutes"] and not settings["last_break_at"]:

@@ -30,6 +30,7 @@ Behavior notes:
 1. `adbreak interval 2 5` means ad breaks trigger after a random 2 to 5 normal songs.
    The optional time interval runs alongside the song interval: whichever is reached first triggers a break after the current track finishes. Both reset after a break. Time is elapsed clock time, including pauses and idle time; the clock starts when the interval is configured or breaks are enabled, and resets when a break finishes.
 2. `adbreak adcount 1 3` means each break targets a random 1 to 3 ads (default is `1-3`).
+   Ads not among the last 10 played are preferred; older ads are reused when needed. This history is per server and survives restarts. Jingles are unaffected.
 3. `adbreak jinglechance 25` means there is a 25% chance to play a random standalone jingle between normal songs.
 4. `adbreak breakjingles true` makes ad breaks play a random jingle at the start and end of the break.
 5. `adbreak volume 120` sets the playback volume used during ad breaks, from 1 to 150, and restores the previous volume when the break ends.
