@@ -77,13 +77,17 @@ class AdbreakListView(discord.ui.View):
     @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
     async def previous_page(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.current_page -= 1
-        self._sync_buttons()
-        embed = await self.cog._build_pool_list_embed(self.ctx, self.key, self.label, self.current_page)
-        await interaction.response.edit_message(embed=embed, view=self)
+        await self._show_page(interaction)
 
     @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
     async def next_page(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.current_page += 1
+        await self._show_page(interaction)
+
+    async def _show_page(self, interaction: discord.Interaction):
+        entries = await self.cog.config.guild(self.ctx.guild).get_attr(self.key)()
+        self.total_pages = self.cog._pool_page_count(entries, self.label)
+        self.current_page = max(1, min(self.current_page, self.total_pages))
         self._sync_buttons()
         embed = await self.cog._build_pool_list_embed(self.ctx, self.key, self.label, self.current_page)
         await interaction.response.edit_message(embed=embed, view=self)
@@ -163,6 +167,18 @@ class RedAudioRadio(commands.Cog):
             )
         return None
 
+    async def _send_notice(self, ctx: commands.Context, message: str):
+        return await self._safe_ctx_send(ctx, embed=await self._base_embed(ctx, "Ad break", self._truncate_text(message, 4000)))
+
+    async def _finish_notice(self, ctx: commands.Context, progress, message: str):
+        if progress is not None:
+            try:
+                await progress.edit(embed=await self._base_embed(ctx, "Ad break", self._truncate_text(message, 4000)))
+                return
+            except (discord.HTTPException, aiohttp.ClientError, OSError):
+                pass
+        await self._send_notice(ctx, message)
+
     def _entry_url(self, entry) -> str:
         if isinstance(entry, dict):
             return entry.get("url", "")
@@ -206,7 +222,7 @@ class RedAudioRadio(commands.Cog):
 
     def _format_link_title(self, title: str, url: str, limit: int = 60) -> str:
         safe_title = self._truncate_title(title, limit).replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
-        if url.startswith(("http://", "https://")):
+        if url.startswith(("http://", "https://")) and len(url) <= 300 and not any(c in url for c in "()<> \n\r"):
             return f"[{safe_title}]({url})"
         return safe_title
 
@@ -365,28 +381,13 @@ class RedAudioRadio(commands.Cog):
         url = self._entry_url(entry)
         title = self._format_link_title(self._entry_title(entry), url, title_limit)
         author = self._truncate_text(self._entry_author(entry), author_limit)
-        if author != "Unknown":
-            line = f"`{index}.` {title} - {author}"
-        else:
-            line = f"`{index}.` {title}"
-
-        if len(line) <= max_chars:
-            return line
-
-        excess = len(line) - max_chars
-        tightened_title = self._format_link_title(
-            self._entry_title(entry),
-            url,
-            max(min_title_limit, title_limit - excess),
-        )
-        if author != "Unknown":
-            line = f"`{index}.` {tightened_title} - {author}"
-        else:
-            line = f"`{index}.` {tightened_title}"
-
-        if len(line) <= max_chars:
-            return line
-        return self._truncate_text(line, max_chars)
+        suffix = f" — {author}" if author != "Unknown" else ""
+        line = f"`{index}.` {title}{suffix}"
+        if len(line) > max_chars:
+            # Drop the link rather than truncating its Markdown or destination.
+            title = self._format_link_title(self._entry_title(entry), "", max(1, max_chars - len(suffix) - len(str(index)) - 4))
+            line = f"`{index}.` {title}{suffix}"
+        return line
 
     def _paginate_pool_entries(
         self,
@@ -396,7 +397,7 @@ class RedAudioRadio(commands.Cog):
         max_page_chars: int = 1100,
     ) -> list[str]:
         if not entries:
-            return [f"No {label.lower()} configured."]
+            return [f"No {label.lower()} have been added yet."]
 
         if items_per_page <= 0:
             items_per_page = 10
@@ -479,7 +480,7 @@ class RedAudioRadio(commands.Cog):
         entries = await self.config.guild(ctx.guild).get_attr(key)()
         page_text, total_pages = self._format_pool_page(entries, label, page)
         current_page = max(1, min(page, total_pages))
-        embed = await self._base_embed(ctx, title=f"Adbreak {label} ({len(entries)})", description=page_text)
+        embed = await self._base_embed(ctx, title=f"Ad break · {label} ({len(entries)})", description=page_text)
         embed.set_footer(text=f"{ctx.guild.name} | Page {current_page}/{total_pages}")
         return embed
 
@@ -629,7 +630,7 @@ class RedAudioRadio(commands.Cog):
         if standalone_jingle:
             standalone_tracks, _ = await self._preview_pool_tracks(guild, "jingle_urls", 1, set())
             for track in standalone_tracks:
-                track["slot"] = "Between-Song Jingle"
+                track["slot"] = "Between-song jingle"
 
         next_break = self._pick_break_interval(
             settings["min_songs_until_break"], settings["max_songs_until_break"]
@@ -791,7 +792,7 @@ class RedAudioRadio(commands.Cog):
         jingle_urls = settings["jingle_urls"]
         embed = await self._base_embed(
             ctx,
-            title="Adbreak Overview",
+            title="Ad break · Overview",
             description=(
                 "Ad breaks are **{status}**. Interval: **{minimum}-{maximum}** song(s). "
                 "Each break targets **{ad_min}-{ad_max}** ad(s) and can wrap them with jingles."
@@ -805,21 +806,21 @@ class RedAudioRadio(commands.Cog):
         )
         embed.add_field(name="Ads", value=str(len(ad_urls)), inline=True)
         embed.add_field(name="Jingles", value=str(len(jingle_urls)), inline=True)
-        embed.add_field(name="Next Break", value=f"{settings['break_counter']} song(s)", inline=True)
-        embed.add_field(name="Time Interval", value=f"{settings['time_interval_minutes']} minute(s)" if settings["time_interval_minutes"] else "Disabled", inline=True)
+        embed.add_field(name="Song countdown", value=f"{settings['break_counter']} song(s)" if settings["min_songs_until_break"] and settings["max_songs_until_break"] else "Disabled", inline=True)
+        embed.add_field(name="Time interval", value=f"{settings['time_interval_minutes']} minute(s)" if settings["time_interval_minutes"] else "Disabled", inline=True)
         embed.add_field(
-            name="Ads per Break",
+            name="Ads per break",
             value=f"{settings['min_ads_per_break']}-{settings['max_ads_per_break']}",
             inline=True,
         )
-        embed.add_field(name="Jingle Between Songs", value=f"{settings['jingle_chance']}%", inline=True)
+        embed.add_field(name="Jingle between songs", value=f"{settings['jingle_chance']}%", inline=True)
         embed.add_field(
-            name="Break Start/End Jingles",
+            name="Break start/end jingles",
             value="Yes" if settings["break_jingles_enabled"] else "No",
             inline=True,
         )
         embed.add_field(
-            name="Adbreak Volume",
+            name="Ad break volume",
             value=str(settings["adbreak_volume"]) if settings["adbreak_volume"] is not None else "Unchanged",
             inline=True,
         )
@@ -835,38 +836,38 @@ class RedAudioRadio(commands.Cog):
             player = lavalink.get_player(ctx.guild.id)
         except Exception:
             player = None
-        embed = await self._base_embed(ctx, title="Adbreak Status")
+        embed = await self._base_embed(ctx, title="Ad break · Status")
         embed.add_field(name="Enabled", value="Yes" if settings["enabled"] else "No", inline=True)
         embed.add_field(
-            name="Interval Range",
+            name="Song interval",
             value=f"{settings['min_songs_until_break']}-{settings['max_songs_until_break']} song(s)",
             inline=True,
         )
-        embed.add_field(name="Next Break", value=f"{settings['break_counter']} song(s)", inline=True)
-        embed.add_field(name="Time Interval", value=f"{settings['time_interval_minutes']} minute(s)" if settings["time_interval_minutes"] else "Disabled", inline=True)
+        embed.add_field(name="Song countdown", value=f"{settings['break_counter']} song(s)" if settings["min_songs_until_break"] and settings["max_songs_until_break"] else "Disabled", inline=True)
+        embed.add_field(name="Time interval", value=f"{settings['time_interval_minutes']} minute(s)" if settings["time_interval_minutes"] else "Disabled", inline=True)
         embed.add_field(
-            name="Ads per Break",
+            name="Ads per break",
             value=f"{settings['min_ads_per_break']}-{settings['max_ads_per_break']}",
             inline=True,
         )
-        embed.add_field(name="Ads Stored", value=str(len(settings["ad_urls"])), inline=True)
-        embed.add_field(name="Jingles Stored", value=str(len(settings["jingle_urls"])), inline=True)
-        embed.add_field(name="Jingle Between Songs", value=f"{settings['jingle_chance']}%", inline=True)
+        embed.add_field(name="Ads", value=str(len(settings["ad_urls"])), inline=True)
+        embed.add_field(name="Jingles", value=str(len(settings["jingle_urls"])), inline=True)
+        embed.add_field(name="Jingle between songs", value=f"{settings['jingle_chance']}%", inline=True)
         embed.add_field(
-            name="Break Start/End Jingles",
+            name="Break start/end jingles",
             value="Yes" if settings["break_jingles_enabled"] else "No",
             inline=True,
         )
         embed.add_field(
-            name="Adbreak Volume",
+            name="Ad break volume",
             value=str(settings["adbreak_volume"]) if settings["adbreak_volume"] is not None else "Unchanged",
             inline=True,
         )
-        embed.add_field(name="Selection Mode", value="Randomized per break", inline=True)
+        embed.add_field(name="Selection mode", value="Randomized per break", inline=True)
         if player is not None:
             now_playing = getattr(player, "current", None)
-            embed.add_field(name="Currently Playing", value="Yes" if now_playing else "No", inline=True)
-            embed.add_field(name="Queued Tracks", value=str(len(getattr(player, "queue", []))), inline=True)
+            embed.add_field(name="Currently playing", value="Yes" if now_playing else "No", inline=True)
+            embed.add_field(name="Queued tracks", value=str(len(getattr(player, "queue", []))), inline=True)
         await self._safe_ctx_send(ctx, embed=embed)
 
     @adbreak.command(name="preview")
@@ -878,62 +879,60 @@ class RedAudioRadio(commands.Cog):
         settings = preview["settings"]
         embed = await self._base_embed(
             ctx,
-            title="Adbreak Preview",
-            description="Simulation only. This does not change cursors or queue state.",
+            title="Ad break · Preview",
+            description="A sample selection. The queue and countdown are unchanged.",
         )
-        embed.add_field(name="Current Countdown", value=f"{settings['break_counter']} song(s)", inline=True)
+        embed.add_field(name="Song countdown", value=f"{settings['break_counter']} song(s)", inline=True)
         embed.add_field(
-            name="Configured Interval",
+            name="Song interval",
             value=f"{settings['min_songs_until_break']}-{settings['max_songs_until_break']} song(s)",
             inline=True,
         )
-        embed.add_field(name="Next Countdown", value=f"{preview['next_break']} song(s)", inline=True)
-        embed.add_field(name="Target Ads", value=str(preview["ad_count_target"]), inline=True)
+        embed.add_field(name="Next song countdown", value=f"{preview['next_break']} song(s)", inline=True)
+        embed.add_field(name="Target ads", value=str(preview["ad_count_target"]), inline=True)
         embed.add_field(
-            name="Standalone Jingle Roll",
+            name="Between-song jingle",
             value="Yes" if preview["standalone_jingle"] else "No",
             inline=True,
         )
         embed.add_field(
-            name="Break Start/End Jingles",
+            name="Break start/end jingles",
             value="Yes" if preview["break_jingles_enabled"] else "No",
             inline=True,
         )
         if preview["tracks"]:
             preview_lines = []
             for index, track in enumerate(preview["tracks"], start=1):
-                title = self._format_link_title(track["title"], track["uri"])
                 label = track.get("slot") or ("Jingle" if track["is_jingle"] else "Ad")
-                preview_lines.append(f"`{index}.` [{label}] {title} - {track['author']}")
-            embed.add_field(name="Preview Tracks", value="\n".join(preview_lines[:10]), inline=False)
+                preview_lines.append(f"**{label}** · {self._format_pool_line(index, {'url': track['uri'], 'title': track['title'], 'author': track['author']}, 80)}")
+            embed.add_field(name="Preview tracks", value="\n".join(preview_lines[:10]), inline=False)
         else:
-            embed.add_field(name="Preview Tracks", value="No playable tracks would be selected right now.", inline=False)
+            embed.add_field(name="Preview tracks", value="No playable tracks would be selected right now.", inline=False)
 
         if preview["standalone_tracks"]:
             standalone_lines = []
             for index, track in enumerate(preview["standalone_tracks"], start=1):
-                title = self._format_link_title(track["title"], track["uri"])
-                standalone_lines.append(f"`{index}.` [{track.get('slot', 'Jingle')}] {title} - {track['author']}")
-            embed.add_field(name="Between-Song Jingle", value="\n".join(standalone_lines), inline=False)
+                standalone_lines.append(self._format_pool_line(index, {'url': track['uri'], 'title': track['title'], 'author': track['author']}))
+            embed.add_field(name="Between-song jingle", value="\n".join(standalone_lines), inline=False)
         await self._safe_ctx_send(ctx, embed=embed)
 
     @adbreak.command(name="now")
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_now(self, ctx: commands.Context):
-        """Insert an adbreak after the current track and reset both intervals."""
+        """Insert an ad break after the current track and reset both intervals."""
         try:
             player = lavalink.get_player(ctx.guild.id)
         except Exception:
             player = None
 
         if player is None or getattr(player, "channel", None) is None:
-            return await self._safe_ctx_send(ctx, "I am not connected to a voice channel.")
+            return await self._send_notice(ctx, "I am not connected to a voice channel.")
 
         settings = await self.config.guild(ctx.guild).all()
         ad_count = min(len(settings["ad_urls"]), self._pick_target_ads(settings))
         if ad_count <= 0:
-            return await self._safe_ctx_send(ctx, "No playable ads are configured for an adbreak.")
+            return await self._send_notice(ctx, "No playable ads are configured for an ad break.")
 
         break_jingles_enabled = settings["break_jingles_enabled"] and bool(settings["jingle_urls"])
         queued_tracks = []
@@ -950,14 +949,14 @@ class RedAudioRadio(commands.Cog):
             queued_tracks.extend(await self._collect_break_jingle(ctx.guild, player))
 
         if not queued_tracks:
-            return await self._safe_ctx_send(ctx, "None of the configured adbreak tracks could be played.")
+            return await self._send_notice(ctx, "None of the configured ad break tracks could be played.")
 
         await self._enqueue_injected_tracks(ctx.guild, player, queued_tracks, is_break=True)
         await self.config.guild(ctx.guild).break_counter.set(self._pick_break_interval(
             settings["min_songs_until_break"], settings["max_songs_until_break"]
         ))
         await self.config.guild(ctx.guild).last_break_at.set(time.time())
-        await self._safe_ctx_send(ctx, f"Inserted an adbreak with {len(queued_tracks)} track(s).")
+        await self._send_notice(ctx, f"Queued an ad break with {len(queued_tracks)} track(s).")
 
     @adbreak.command(name="toggle")
     @commands.guild_only()
@@ -968,7 +967,7 @@ class RedAudioRadio(commands.Cog):
         await self.config.guild(ctx.guild).enabled.set(not current)
         if not current:
             await self.config.guild(ctx.guild).last_break_at.set(time.time())
-        await self._safe_ctx_send(ctx, f"Breaks are now {'enabled' if not current else 'disabled'}.")
+        await self._send_notice(ctx, f"Breaks are now {'enabled' if not current else 'disabled'}.")
 
     @adbreak.command(name="interval")
     @commands.guild_only()
@@ -978,7 +977,7 @@ class RedAudioRadio(commands.Cog):
         if maximum is None:
             maximum = minimum
         if minimum < 0 or maximum < 0:
-            return await self._safe_ctx_send(ctx, "Interval values must be 0 or greater.")
+            return await self._send_notice(ctx, "Interval values must be 0 or greater.")
         if minimum > maximum:
             minimum, maximum = maximum, minimum
 
@@ -986,7 +985,7 @@ class RedAudioRadio(commands.Cog):
         await self.config.guild(ctx.guild).min_songs_until_break.set(minimum)
         await self.config.guild(ctx.guild).max_songs_until_break.set(maximum)
         await self.config.guild(ctx.guild).break_counter.set(next_break)
-        await self._safe_ctx_send(
+        await self._send_notice(
             ctx,
             f"Break interval set to {minimum}-{maximum} song(s). Next break in {next_break} song(s).",
         )
@@ -997,11 +996,11 @@ class RedAudioRadio(commands.Cog):
     async def adbreak_timeinterval(self, ctx: commands.Context, minutes: int):
         """Set the time between breaks in minutes, or 0 to disable it."""
         if minutes < 0:
-            return await self._safe_ctx_send(ctx, "The interval must be 0 or greater.")
+            return await self._send_notice(ctx, "The interval must be 0 or greater.")
         await self.config.guild(ctx.guild).time_interval_minutes.set(minutes)
         await self.config.guild(ctx.guild).last_break_at.set(time.time())
         message = f"Time interval set to {minutes} minute(s)." if minutes else "Time interval disabled."
-        await self._safe_ctx_send(ctx, message)
+        await self._send_notice(ctx, message)
 
     @adbreak.command(name="adcount")
     @commands.guild_only()
@@ -1011,13 +1010,13 @@ class RedAudioRadio(commands.Cog):
         if maximum is None:
             maximum = minimum
         if minimum < 0 or maximum < 0:
-            return await self._safe_ctx_send(ctx, "Ad count values must be 0 or greater.")
+            return await self._send_notice(ctx, "Ad count values must be 0 or greater.")
         if minimum > maximum:
             minimum, maximum = maximum, minimum
 
         await self.config.guild(ctx.guild).min_ads_per_break.set(minimum)
         await self.config.guild(ctx.guild).max_ads_per_break.set(maximum)
-        await self._safe_ctx_send(ctx, f"Break ad count set to {minimum}-{maximum} ad(s).")
+        await self._send_notice(ctx, f"Break ad count set to {minimum}-{maximum} ad(s).")
 
     @adbreak.command(name="jinglechance")
     @commands.guild_only()
@@ -1025,9 +1024,9 @@ class RedAudioRadio(commands.Cog):
     async def adbreak_jinglechance(self, ctx: commands.Context, chance: int):
         """Set the percent chance a random jingle plays between normal songs."""
         if chance < 0 or chance > 100:
-            return await self._safe_ctx_send(ctx, "Chance must be between 0 and 100.")
+            return await self._send_notice(ctx, "Chance must be between 0 and 100.")
         await self.config.guild(ctx.guild).jingle_chance.set(chance)
-        await self._safe_ctx_send(ctx, f"Between-song jingle chance set to {chance}%.")
+        await self._send_notice(ctx, f"Between-song jingle chance set to {chance}%.")
 
     @adbreak.command(name="breakjingles")
     @commands.guild_only()
@@ -1038,7 +1037,7 @@ class RedAudioRadio(commands.Cog):
         if enabled is None:
             enabled = not current
         await self.config.guild(ctx.guild).break_jingles_enabled.set(enabled)
-        await self._safe_ctx_send(ctx, f"Break start/end jingles are now {'enabled' if enabled else 'disabled'}.")
+        await self._send_notice(ctx, f"Break start/end jingles are now {'enabled' if enabled else 'disabled'}.")
 
     @adbreak.command(name="volume")
     @commands.guild_only()
@@ -1046,20 +1045,20 @@ class RedAudioRadio(commands.Cog):
     async def adbreak_volume(self, ctx: commands.Context, volume: int):
         """Set the playback volume used during ad breaks."""
         if volume < 1 or volume > 150:
-            return await self._safe_ctx_send(ctx, "Adbreak volume must be between 1 and 150.")
+            return await self._send_notice(ctx, "Ad break volume must be between 1 and 150.")
         await self.config.guild(ctx.guild).adbreak_volume.set(volume)
-        await self._safe_ctx_send(ctx, f"Adbreak volume set to {volume}.")
+        await self._send_notice(ctx, f"Ad break volume set to {volume}.")
 
     @adbreak.group(name="download", invoke_without_command=True)
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_download(self, ctx: commands.Context):
-        """Download a direct media URL into the ad or jingle pool."""
-        await self._safe_ctx_send(ctx, "Use `adbreak download ad <url>` or `adbreak download jingle <url>`.")
+        """Download a media URL or supported page into the ad or jingle pool."""
+        await self._send_notice(ctx, f"Use `{ctx.clean_prefix}adbreak download ad <url>` or `{ctx.clean_prefix}adbreak download jingle <url>`.")
 
     async def _download_and_store(self, ctx: commands.Context, source_url: str, key: str, label: str):
         source_url = source_url.strip()
-        progress_message = await self._safe_ctx_send(ctx, f"Downloading {label.lower()} media...")
+        progress_message = await self._send_notice(ctx, f"Downloading {label.lower()} media...")
         downloaded_path = None
         try:
             downloaded_path, metadata = await self._download_media(ctx.guild, source_url)
@@ -1077,46 +1076,31 @@ class RedAudioRadio(commands.Cog):
         except (aiohttp.ClientError, OSError, ValueError) as exc:
             if downloaded_path is not None:
                 downloaded_path.unlink(missing_ok=True)
-            await self._safe_ctx_send(ctx, f"Could not download {label.lower()}: {exc}")
+            await self._finish_notice(ctx, progress_message, f"Could not download {label.lower()}: {exc}")
             return
         except Exception:
             if downloaded_path is not None:
                 downloaded_path.unlink(missing_ok=True)
             log.exception("Unexpected error while downloading %s for guild %s", label.lower(), ctx.guild.id)
-            await self._safe_ctx_send(ctx, f"Could not download {label.lower()} due to an unexpected error.")
+            await self._finish_notice(ctx, progress_message, f"Could not download {label.lower()} due to an unexpected error.")
             return
 
-        if progress_message is not None:
-            with contextlib.suppress(discord.HTTPException, aiohttp.ClientError, OSError):
-                resolution_note = ""
-                if track is None:
-                    resolution_note = " (will resolve when played)"
-                await progress_message.edit(
-                    content=(
-                        f"Stored {label.lower()} #{len(entries)}: "
-                        f"{self._entry_title(entries[-1])}{resolution_note}"
-                    )
-                )
-        else:
-            resolution_note = " (will resolve when played)" if track is None else ""
-            await self._safe_ctx_send(
-                ctx,
-                f"Stored {label.lower()} #{len(entries)}: "
-                f"{self._entry_title(entries[-1])}{resolution_note}",
-            )
+        resolution_note = "\nPlayback could not be verified; the cog will try again when selecting tracks." if track is None else ""
+        await self._finish_notice(ctx, progress_message,
+                                  f"Added {label.lower()} #{len(entries)}: {self._entry_title(entries[-1])}{resolution_note}")
 
     @adbreak_download.command(name="ad")
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_download_ad(self, ctx: commands.Context, *, source_url: str):
-        """Download a direct media URL and add it to the ad pool."""
+        """Download a media URL or supported page and add it to the ad pool."""
         await self._download_and_store(ctx, source_url, "ad_urls", "ad")
 
     @adbreak_download.command(name="jingle")
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_download_jingle(self, ctx: commands.Context, *, source_url: str):
-        """Download a direct media URL and add it to the jingle pool."""
+        """Download a media URL or supported page and add it to the jingle pool."""
         await self._download_and_store(ctx, source_url, "jingle_urls", "jingle")
 
     @adbreak.command(name="add")
@@ -1129,7 +1113,7 @@ class RedAudioRadio(commands.Cog):
         track = await self._resolve_track(ctx.guild, normalized_source)
         ad_entries.append(self._build_pool_entry(normalized_source, track))
         await self.config.guild(ctx.guild).ad_urls.set(ad_entries)
-        await self._safe_ctx_send(ctx, f"Stored ad #{len(ad_entries)}: {self._entry_title(ad_entries[-1])}")
+        await self._send_notice(ctx, f"Added ad #{len(ad_entries)}: {self._entry_title(ad_entries[-1])}")
 
     @adbreak.command(name="addjingle")
     @commands.guild_only()
@@ -1141,7 +1125,7 @@ class RedAudioRadio(commands.Cog):
         track = await self._resolve_track(ctx.guild, normalized_source)
         jingle_entries.append(self._build_pool_entry(normalized_source, track))
         await self.config.guild(ctx.guild).jingle_urls.set(jingle_entries)
-        await self._safe_ctx_send(ctx, f"Stored jingle #{len(jingle_entries)}: {self._entry_title(jingle_entries[-1])}")
+        await self._send_notice(ctx, f"Added jingle #{len(jingle_entries)}: {self._entry_title(jingle_entries[-1])}")
 
     @adbreak.command(name="refreshmeta")
     @commands.guild_only()
@@ -1155,8 +1139,8 @@ class RedAudioRadio(commands.Cog):
 
         embed = await self._base_embed(
             ctx,
-            title="Metadata Refresh Complete",
-            description="Saved adbreak titles and authors have been refreshed.",
+            title="Ad break · Metadata refresh",
+            description="Results for saved titles and authors:",
         )
         embed.add_field(
             name="Ads",
@@ -1185,10 +1169,10 @@ class RedAudioRadio(commands.Cog):
         """Remove an ad by its list number."""
         ad_urls = await self.config.guild(ctx.guild).ad_urls()
         if index < 1 or index > len(ad_urls):
-            return await self._safe_ctx_send(ctx, "That ad number does not exist.")
+            return await self._send_notice(ctx, "That ad number does not exist.")
         removed = ad_urls.pop(index - 1)
         await self.config.guild(ctx.guild).ad_urls.set(ad_urls)
-        await self._safe_ctx_send(ctx, f"Removed ad #{index}: {self._entry_title(removed)}")
+        await self._send_notice(ctx, f"Removed ad #{index}: {self._entry_title(removed)}")
 
     @adbreak.command(name="removejingle")
     @commands.guild_only()
@@ -1197,10 +1181,10 @@ class RedAudioRadio(commands.Cog):
         """Remove a jingle by its list number."""
         jingle_urls = await self.config.guild(ctx.guild).jingle_urls()
         if index < 1 or index > len(jingle_urls):
-            return await self._safe_ctx_send(ctx, "That jingle number does not exist.")
+            return await self._send_notice(ctx, "That jingle number does not exist.")
         removed = jingle_urls.pop(index - 1)
         await self.config.guild(ctx.guild).jingle_urls.set(jingle_urls)
-        await self._safe_ctx_send(ctx, f"Removed jingle #{index}: {self._entry_title(removed)}")
+        await self._send_notice(ctx, f"Removed jingle #{index}: {self._entry_title(removed)}")
 
     @adbreak.group(name="list", invoke_without_command=True)
     @commands.guild_only()
@@ -1238,7 +1222,7 @@ class RedAudioRadio(commands.Cog):
             settings["min_songs_until_break"], settings["max_songs_until_break"]
         )
         await self.config.guild(ctx.guild).break_counter.set(next_break)
-        await self._safe_ctx_send(ctx, f"Break counter reset. Next break in {next_break} song(s).")
+        await self._send_notice(ctx, f"Break counter reset. Next break in {next_break} song(s).")
 
     @commands.Cog.listener()
     async def on_red_audio_track_start(
