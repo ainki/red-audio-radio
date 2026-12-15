@@ -54,6 +54,6 @@ Library maintenance commands:
 Helpful inspection commands:
 
 1. `[p]adbreak` shows the song and time countdowns. A time countdown that is due waits for the next eligible track to finish.
-2. `[p]adbreak status` shows the same countdowns and player status.
+2. `[p]adbreak status` shows the same overview and player status as `[p]adbreak`.
 3. `[p]adbreak preview` shows a sample break selection.
 4. `[p]adbreak preview ad <number>` and `[p]adbreak preview jingle <number>` play the selected track if Audio is idle, or queue it next without interrupting the current track. Audio must already be connected to a voice channel. Previews do not count as ad breaks or change recent-ad history.

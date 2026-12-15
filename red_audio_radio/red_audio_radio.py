@@ -997,21 +997,25 @@ class RedAudioRadio(commands.Cog):
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak(self, ctx: commands.Context):
         """Manage audio ads and jingles that play between songs."""
+        await self._send_adbreak_overview(ctx)
+
+    async def _send_adbreak_overview(self, ctx: commands.Context):
         settings = await self.config.guild(ctx.guild).all()
         song_countdown, time_countdown = self._break_countdown(settings, ctx.guild.id)
         status = "enabled" if settings["enabled"] else "disabled"
+        song_interval = (f"{settings['min_songs_until_break']}-{settings['max_songs_until_break']} song(s)"
+                         if settings["min_songs_until_break"] and settings["max_songs_until_break"] else "disabled")
         ad_urls = settings["ad_urls"]
         jingle_urls = settings["jingle_urls"]
         embed = await self._base_embed(
             ctx,
             title="Ad break · Overview",
             description=(
-                "Ad breaks are **{status}**. Interval: **{minimum}-{maximum}** song(s). "
+                "Ad breaks are **{status}**. Song interval: **{song_interval}**. "
                 "Each break targets **{ad_min}-{ad_max}** ad(s) and can wrap them with jingles."
             ).format(
                 status=status,
-                minimum=settings["min_songs_until_break"],
-                maximum=settings["max_songs_until_break"],
+                song_interval=song_interval,
                 ad_min=settings["min_ads_per_break"],
                 ad_max=settings["max_ads_per_break"],
             ),
@@ -1037,53 +1041,24 @@ class RedAudioRadio(commands.Cog):
             value=str(settings["adbreak_volume"]) if settings["adbreak_volume"] is not None else "Unchanged",
             inline=True,
         )
+        embed.add_field(name="Selection mode", value="Randomized; less recent ads preferred", inline=True)
+        try:
+            player = lavalink.get_player(ctx.guild.id)
+        except Exception:
+            player = None
+        if player is not None:
+            embed.add_field(name="Currently playing", value="Yes" if getattr(player, "current", None) else "No", inline=True)
+            embed.add_field(name="Queued tracks", value=str(len(getattr(player, "queue", []))), inline=True)
+        else:
+            embed.add_field(name="Audio player", value="Not connected", inline=True)
         await self._safe_ctx_send(ctx, embed=embed)
 
     @adbreak.command(name="status")
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_status(self, ctx: commands.Context):
-        """Show current adbreak settings and runtime status."""
-        settings = await self.config.guild(ctx.guild).all()
-        song_countdown, time_countdown = self._break_countdown(settings, ctx.guild.id)
-        try:
-            player = lavalink.get_player(ctx.guild.id)
-        except Exception:
-            player = None
-        embed = await self._base_embed(ctx, title="Ad break · Status")
-        embed.add_field(name="Enabled", value="Yes" if settings["enabled"] else "No", inline=True)
-        embed.add_field(
-            name="Song interval",
-            value=f"{settings['min_songs_until_break']}-{settings['max_songs_until_break']} song(s)",
-            inline=True,
-        )
-        embed.add_field(name="Song countdown", value=song_countdown, inline=True)
-        embed.add_field(name="Time interval", value=f"{settings['time_interval_minutes']} minute(s)" if settings["time_interval_minutes"] else "Disabled", inline=True)
-        embed.add_field(name="Time countdown", value=time_countdown, inline=True)
-        embed.add_field(
-            name="Ads per break",
-            value=f"{settings['min_ads_per_break']}-{settings['max_ads_per_break']}",
-            inline=True,
-        )
-        embed.add_field(name="Ads", value=str(len(settings["ad_urls"])), inline=True)
-        embed.add_field(name="Jingles", value=str(len(settings["jingle_urls"])), inline=True)
-        embed.add_field(name="Jingle between songs", value=f"{settings['jingle_chance']}%", inline=True)
-        embed.add_field(
-            name="Break start/end jingles",
-            value="Yes" if settings["break_jingles_enabled"] else "No",
-            inline=True,
-        )
-        embed.add_field(
-            name="Ad break volume",
-            value=str(settings["adbreak_volume"]) if settings["adbreak_volume"] is not None else "Unchanged",
-            inline=True,
-        )
-        embed.add_field(name="Selection mode", value="Randomized per break", inline=True)
-        if player is not None:
-            now_playing = getattr(player, "current", None)
-            embed.add_field(name="Currently playing", value="Yes" if now_playing else "No", inline=True)
-            embed.add_field(name="Queued tracks", value=str(len(getattr(player, "queue", []))), inline=True)
-        await self._safe_ctx_send(ctx, embed=embed)
+        """Show the ad break overview and player status."""
+        await self._send_adbreak_overview(ctx)
 
     @adbreak.group(name="preview", invoke_without_command=True)
     @commands.guild_only()
