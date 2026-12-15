@@ -34,6 +34,7 @@ Behavior notes:
 6. `adbreak list` shows the ad pool only.
 7. `adbreak list jingles` shows the jingle pool only.
 9. Download commands accept direct HTTP(S) media URLs and supported media pages, including YouTube, using yt-dlp. Only a single item is downloaded from a playlist URL. Some sites may require additional authentication or external tools supported by yt-dlp.
+   Page downloads require FFmpeg on the bot host to embed the title and channel in the file; these details are also saved in the adbreak pool. Existing downloads are not retagged.
 10. Downloads are limited to 100 MB and stored under Red Audio's configured local files folder in `red-audio-radio/<guild ID>`. Existing downloads remain in their original location. MP3, MP4, and other formats are supported when Red Audio/Lavalink can decode them.
 11. Downloaded files are retained when their adbreak entry is removed. A future cleanup command can remove unused downloaded files.
 12. Local files are accepted when you pass a filesystem path to a file Red Audio/Lavalink can decode. If a `file://` URI is provided, it is converted back to a filesystem path before lookup.

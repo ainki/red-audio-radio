@@ -254,7 +254,7 @@ class RedAudioRadio(commands.Cog):
         stem = Path(filename).stem[:80] or "downloaded-audio"
         return f"{stem}-{digest}{suffix}"
 
-    def _download_page_media(self, directory: Path, source_url: str) -> Path:
+    def _download_page_media(self, directory: Path, source_url: str) -> tuple[Path, dict]:
         def check_size(status):
             size = max(status.get("downloaded_bytes") or 0, status.get("total_bytes") or 0,
                        status.get("total_bytes_estimate") or 0)
@@ -271,10 +271,15 @@ class RedAudioRadio(commands.Cog):
                 "progress_hooks": [check_size],
                 "quiet": True,
                 "no_warnings": True,
+                "postprocessors": yt_dlp.parse_options([
+                    "--parse-metadata", "%(title)s:%(meta_title)s",
+                    "--parse-metadata", "%(channel,uploader|)s:%(meta_artist)s",
+                    "--embed-metadata", "--no-embed-chapters", "--no-embed-info-json",
+                ]).ydl_opts["postprocessors"],
             }
             try:
                 with yt_dlp.YoutubeDL(options) as downloader:
-                    downloader.extract_info(source_url, download=True)
+                    info = downloader.extract_info(source_url, download=True)
             except yt_dlp.utils.DownloadError as exc:
                 raise ValueError(f"Could not extract media: {exc}") from exc
             files = [path for path in Path(temp_dir).iterdir() if path.is_file()]
@@ -288,9 +293,9 @@ class RedAudioRadio(commands.Cog):
             except Exception:
                 target_path.unlink(missing_ok=True)
                 raise
-            return target_path
+            return target_path, {"title": info.get("title"), "author": info.get("channel") or info.get("uploader")}
 
-    async def _download_media(self, guild: discord.Guild, source_url: str) -> Path:
+    async def _download_media(self, guild: discord.Guild, source_url: str) -> tuple[Path, dict]:
         parsed = urlparse(source_url.strip())
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("Downloads require a direct HTTP(S) media URL.")
@@ -334,7 +339,7 @@ class RedAudioRadio(commands.Cog):
                     if bytes_written == 0:
                         raise ValueError("The download was empty.")
                     temporary.replace(target)
-                    return target
+                    return target, {}
                 except Exception:
                     temporary.unlink(missing_ok=True)
                     raise
@@ -429,11 +434,17 @@ class RedAudioRadio(commands.Cog):
             track_url = self._entry_url(entry)
             track = await self._resolve_track(guild, track_url)
             if track is None:
-                refreshed_entries.append(self._build_pool_entry(track_url))
+                refreshed_entries.append(entry)
                 failed_count += 1
                 continue
 
             new_entry = self._build_pool_entry(track_url, track)
+            if isinstance(entry, dict):
+                new_entry = {**entry, **new_entry}
+                if entry.get("source_title"):
+                    new_entry["title"] = entry["source_title"]
+                if entry.get("source_author"):
+                    new_entry["author"] = entry["source_author"]
             old_title = self._entry_title(entry)
             old_author = self._entry_author(entry)
             if new_entry["title"] != old_title or new_entry["author"] != old_author or not isinstance(entry, dict):
@@ -548,8 +559,8 @@ class RedAudioRadio(commands.Cog):
 
             preview_tracks.append(
                 {
-                    "title": getattr(track, "title", None) or self._entry_title(entry),
-                    "author": getattr(track, "author", None) or self._entry_author(entry),
+                    "title": (entry.get("source_title") if isinstance(entry, dict) else None) or getattr(track, "title", None) or self._entry_title(entry),
+                    "author": (entry.get("source_author") if isinstance(entry, dict) else None) or getattr(track, "author", None) or self._entry_author(entry),
                     "uri": getattr(track, "uri", None) or self._entry_url(entry),
                     "is_jingle": key == "jingle_urls",
                 }
@@ -1015,12 +1026,16 @@ class RedAudioRadio(commands.Cog):
         progress_message = await self._safe_ctx_send(ctx, f"Downloading {label.lower()} media...")
         downloaded_path = None
         try:
-            downloaded_path = await self._download_media(ctx.guild, source_url)
+            downloaded_path, metadata = await self._download_media(ctx.guild, source_url)
             track = await self._resolve_track(ctx.guild, str(downloaded_path))
 
             entries = await self.config.guild(ctx.guild).get_attr(key)()
             entry = self._build_pool_entry(str(downloaded_path), track)
             entry.update({"managed_file": True, "source_url": source_url})
+            for key_name in ("title", "author"):
+                if metadata.get(key_name):
+                    entry[key_name] = metadata[key_name]
+                    entry[f"source_{key_name}"] = metadata[key_name]
             entries.append(entry)
             await self.config.guild(ctx.guild).get_attr(key).set(entries)
         except (aiohttp.ClientError, OSError, ValueError) as exc:
