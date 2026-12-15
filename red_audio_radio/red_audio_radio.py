@@ -6,7 +6,7 @@ import hashlib
 import logging
 import math
 import mimetypes
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import random
 import re
 import tempfile
@@ -965,6 +965,8 @@ class RedAudioRadio(commands.Cog):
 
     async def _resolve_track(self, guild: discord.Guild, track_url: str, diagnostics: dict | None = None):
         track_url = self._normalize_track_source(track_url)
+        is_absolute_local = Path(track_url).is_absolute() or PureWindowsPath(track_url).is_absolute()
+        is_explicit_local = is_absolute_local or track_url.replace("\\", "/").startswith("localtracks/")
         if diagnostics is not None and Path(track_url).is_absolute():
             path = Path(track_url)
             diagnostics["local_file"] = "found" if path.is_file() else "not found or inaccessible"
@@ -975,12 +977,14 @@ class RedAudioRadio(commands.Cog):
             player = None
 
         query = track_url
-        if audio_cog is not None and Query is not None:
+        if not is_absolute_local and audio_cog is not None and Query is not None:
             query = Query.process_input(track_url, audio_cog.local_folder_current_path)
+            if is_explicit_local and not getattr(query, "is_local", False):
+                query = track_url
         if diagnostics is not None:
-            diagnostics["audio_local"] = bool(getattr(query, "is_local", False))
+            diagnostics["audio_local"] = is_explicit_local or bool(getattr(query, "is_local", False))
 
-        if player is not None and getattr(query, "is_local", False):
+        if player is not None and (is_explicit_local or getattr(query, "is_local", False)):
             result = await player.load_tracks(str(query))
             if diagnostics is not None and not getattr(result, "tracks", None):
                 diagnostics["load_type"] = str(getattr(result, "load_type", "unknown"))
@@ -1149,7 +1153,7 @@ class RedAudioRadio(commands.Cog):
             details = []
             if "local_file" in diagnostics:
                 details.append(f"File on Red's host: {diagnostics['local_file']}")
-                details.append(f"Recognized as local by Audio: {'yes' if diagnostics.get('audio_local') else 'no'}")
+                details.append(f"Local path detected: {'yes' if diagnostics.get('audio_local') else 'no'}")
             if diagnostics.get("load_type"):
                 details.append(f"Lavalink result: {diagnostics['load_type']}")
             if diagnostics.get("exception"):
