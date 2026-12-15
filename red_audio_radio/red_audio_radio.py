@@ -167,8 +167,18 @@ class RedAudioRadio(commands.Cog):
 
     def _entry_title(self, entry) -> str:
         if isinstance(entry, dict):
-            return entry.get("title") or self._entry_url(entry)
+            return self._track_title(self._entry_url(entry), entry.get("title"))
         return str(entry)
+
+    def _track_title(self, source: str, title: str | None) -> str:
+        if title and title.strip() and title.strip().casefold() not in {"unknown", "unknown title"}:
+            return title
+        parsed = urlparse(source)
+        if parsed.scheme == "file":
+            return Path(unquote(parsed.path)).stem or source
+        if not parsed.scheme and Path(source).is_absolute():
+            return Path(source).stem or source
+        return title or source
 
     def _entry_author(self, entry) -> str:
         if isinstance(entry, dict):
@@ -417,7 +427,7 @@ class RedAudioRadio(commands.Cog):
     def _build_pool_entry(self, track_url: str, track=None) -> dict:
         return {
             "url": getattr(track, "uri", None) or track_url,
-            "title": getattr(track, "title", None) or track_url,
+            "title": self._track_title(track_url, getattr(track, "title", None)),
             "author": getattr(track, "author", None) or "Unknown",
         }
 
@@ -559,7 +569,7 @@ class RedAudioRadio(commands.Cog):
 
             preview_tracks.append(
                 {
-                    "title": (entry.get("source_title") if isinstance(entry, dict) else None) or getattr(track, "title", None) or self._entry_title(entry),
+                    "title": self._track_title(track_url, (entry.get("source_title") if isinstance(entry, dict) else None) or getattr(track, "title", None) or self._entry_title(entry)),
                     "author": (entry.get("source_author") if isinstance(entry, dict) else None) or getattr(track, "author", None) or self._entry_author(entry),
                     "uri": getattr(track, "uri", None) or self._entry_url(entry),
                     "is_jingle": key == "jingle_urls",
