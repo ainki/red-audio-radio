@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlparse
 def load_cog(data_path):
     source = Path(__file__).resolve().parents[1] / "red_audio_radio" / "red_audio_radio.py"
     tree = ast.parse(source.read_text())
-    names = {"_entry_url", "_cleanup_directories", "_referenced_files", "_file_snapshot", "_unused_downloads", "_cleanup_files"}
+    names = {"_entry_url", "_localtracks_directory", "_cleanup_directories", "_referenced_files", "_file_snapshot", "_unused_downloads", "_cleanup_files"}
     methods = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names]
     for method in methods:
         for arg in method.args.args:

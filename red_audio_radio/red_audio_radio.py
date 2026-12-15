@@ -351,20 +351,25 @@ class RedAudioRadio(commands.Cog):
         return source
 
     def _download_directory(self, guild: discord.Guild) -> Path:
+        directory = self._localtracks_directory() / "red-audio-radio" / str(guild.id)
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def _localtracks_directory(self) -> Path:
         audio_cog = self._audio_cog()
         local_folder = getattr(audio_cog, "local_folder_current_path", None)
         if not local_folder:
             raise ValueError("Red Audio's local files folder is unavailable. Load Audio and configure its local folder first.")
-        directory = Path(local_folder) / "red-audio-radio" / str(guild.id)
-        directory.mkdir(parents=True, exist_ok=True)
-        return directory
+        folder = Path(local_folder)
+        return folder if folder.name.lower() == "localtracks" else folder / "localtracks"
 
     def _cleanup_directories(self, guild: discord.Guild) -> list[Path]:
         directories = [data_manager.cog_data_path(self) / "downloads" / str(guild.id)]
         local_folder = getattr(self._audio_cog(), "local_folder_current_path", None)
         if local_folder:
             directories.append(Path(local_folder) / "red-audio-radio" / str(guild.id))
-        return [path.resolve() for path in directories if path.is_dir() and not path.is_symlink()]
+            directories.append(self._localtracks_directory() / "red-audio-radio" / str(guild.id))
+        return list(dict.fromkeys(path.resolve() for path in directories if path.is_dir() and not path.is_symlink()))
 
     async def _referenced_files(self) -> set[Path]:
         referenced = set()
@@ -965,11 +970,15 @@ class RedAudioRadio(commands.Cog):
         except Exception:
             player = None
 
-        if audio_cog is not None and getattr(audio_cog, "api_interface", None) is not None:
-            if Query is not None:
-                query = Query.process_input(track_url, audio_cog.local_folder_current_path)
-            else:
-                query = track_url
+        query = track_url
+        if audio_cog is not None and Query is not None:
+            query = Query.process_input(track_url, audio_cog.local_folder_current_path)
+
+        if player is not None and getattr(query, "is_local", False):
+            result = await player.load_tracks(str(query))
+            return result.tracks[0] if result and getattr(result, "tracks", None) else None
+
+        if player is not None and audio_cog is not None and getattr(audio_cog, "api_interface", None) is not None:
             ctx = SimpleNamespace(
                 guild=guild,
                 message=SimpleNamespace(guild=guild),
@@ -977,17 +986,17 @@ class RedAudioRadio(commands.Cog):
             )
             try:
                 result, _ = await audio_cog.api_interface.fetch_track(
-                    ctx, player, query, forced=True, lazy=True
+                    ctx, player, query, forced=True, lazy=False
                 )
                 if result and getattr(result, "tracks", None):
                     return result.tracks[0]
             except Exception:
-                pass
+                log.debug("Audio lookup failed for guild %s; trying Lavalink directly", guild.id, exc_info=True)
 
         if player is None:
             return None
 
-        result = await player.load_tracks(track_url)
+        result = await player.load_tracks(str(query))
         if result and getattr(result, "tracks", None):
             return result.tracks[0]
         return None
