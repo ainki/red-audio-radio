@@ -13,7 +13,7 @@ Basic usage:
 
 1. `[p]adbreak add <youtube-url|stream-url|/absolute/path/to/file.mp3>`
 2. `[p]adbreak addjingle <youtube-url|stream-url|/absolute/path/to/file.mp3>`
-3. `[p]adbreak download ad <media-url>`
+3. `[p]adbreak download ad <media-url>` (shortcut: `[p]adbreak dad <media-url>`)
 4. `[p]adbreak download jingle <media-url>`
 5. `[p]adbreak interval 2 5`
    `[p]adbreak timeinterval 20` enables a 20-minute interval; use `0` to disable it.

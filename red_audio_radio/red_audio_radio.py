@@ -1385,6 +1385,13 @@ class RedAudioRadio(commands.Cog):
         """Download a media URL or supported page and add it to the ad pool."""
         await self._download_and_store(ctx, source_url, "ad_urls", "ad")
 
+    @adbreak.command(name="dad")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_dad(self, ctx: commands.Context, *, source_url: str):
+        """Shortcut for downloading an ad."""
+        await self._download_and_store(ctx, source_url, "ad_urls", "ad")
+
     @adbreak_download.command(name="jingle")
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
