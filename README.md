@@ -50,5 +50,6 @@ Library maintenance commands:
 
 Helpful inspection commands:
 
-1. `[p]adbreak status`
-2. `[p]adbreak preview`
+1. `[p]adbreak` shows the song and time countdowns. A time countdown that is due waits for the next eligible track to finish.
+2. `[p]adbreak status` shows the same countdowns and player status.
+3. `[p]adbreak preview` shows a sample break selection.

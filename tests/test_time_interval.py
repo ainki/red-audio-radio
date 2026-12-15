@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import math
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,6 +42,27 @@ class Config:
 
 
 class TimeIntervalTest(unittest.IsolatedAsyncioTestCase):
+    def test_countdown_states(self):
+        source = Path(__file__).resolve().parents[1] / "red_audio_radio" / "red_audio_radio.py"
+        tree = ast.parse(source.read_text())
+        method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_break_countdown")
+        module = ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[]))
+        namespace = {"time": SimpleNamespace(time=lambda: 1300), "math": math}
+        exec(compile(module, str(source), "exec"), namespace)
+        countdown = namespace["_break_countdown"]
+        cog = SimpleNamespace(_break_in_progress=set())
+        settings = dict(enabled=True, min_songs_until_break=2, max_songs_until_break=5,
+                        break_counter=1, time_interval_minutes=20, last_break_at=1200)
+        self.assertEqual(countdown(cog, settings, 1), ("1 song remaining", "18m 20s remaining"))
+        settings["last_break_at"] = 100
+        self.assertEqual(countdown(cog, settings, 1)[1], "Due at the next eligible track end")
+        settings["last_break_at"] = 0
+        self.assertEqual(countdown(cog, settings, 1)[1], "Starts when playback begins")
+        settings["time_interval_minutes"] = 0
+        self.assertEqual(countdown(cog, settings, 1)[1], "Disabled")
+        settings["enabled"] = False
+        self.assertEqual(countdown(cog, settings, 1), ("Automatic breaks disabled", "Automatic breaks disabled"))
+
     async def test_time_or_song_count_triggers_and_resets_after_success(self):
         for last_break, count, ads, expected in [(100, 4, [1], True), (1290, 1, [1], True), (1290, 4, [1], False), (100, 4, [], False)]:
             settings = dict(enabled=True, time_interval_minutes=20, last_break_at=last_break,

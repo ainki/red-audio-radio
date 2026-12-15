@@ -4,6 +4,7 @@ import contextlib
 import asyncio
 import hashlib
 import logging
+import math
 import mimetypes
 from pathlib import Path
 import random
@@ -491,6 +492,29 @@ class RedAudioRadio(commands.Cog):
             minimum, maximum = maximum, minimum
         return random.randint(minimum, maximum)
 
+    def _break_countdown(self, settings: dict, guild_id: int) -> tuple[str, str]:
+        if not settings["enabled"]:
+            return "Automatic breaks disabled", "Automatic breaks disabled"
+        if guild_id in self._break_in_progress:
+            return "Preparing a break", "Preparing a break"
+
+        if settings["min_songs_until_break"] > 0 and settings["max_songs_until_break"] > 0:
+            count = settings["break_counter"]
+            song = f"{count} song{'s' if count != 1 else ''} remaining" if count > 0 else "Due at the next eligible track end"
+        else:
+            song = "Disabled"
+
+        interval = settings["time_interval_minutes"]
+        if not interval:
+            return song, "Disabled"
+        if not settings["last_break_at"]:
+            return song, "Starts when playback begins"
+        remaining = math.ceil(settings["last_break_at"] + interval * 60 - time.time())
+        if remaining <= 0:
+            return song, "Due at the next eligible track end"
+        minutes, seconds = divmod(remaining, 60)
+        return song, f"{minutes}m {seconds:02d}s remaining"
+
     def _pick_target_ads(self, settings: dict) -> int:
         minimum = settings.get("min_ads_per_break", 1)
         maximum = settings.get("max_ads_per_break", 3)
@@ -787,6 +811,7 @@ class RedAudioRadio(commands.Cog):
     async def adbreak(self, ctx: commands.Context):
         """Manage audio ads and jingles that play between songs."""
         settings = await self.config.guild(ctx.guild).all()
+        song_countdown, time_countdown = self._break_countdown(settings, ctx.guild.id)
         status = "enabled" if settings["enabled"] else "disabled"
         ad_urls = settings["ad_urls"]
         jingle_urls = settings["jingle_urls"]
@@ -806,8 +831,9 @@ class RedAudioRadio(commands.Cog):
         )
         embed.add_field(name="Ads", value=str(len(ad_urls)), inline=True)
         embed.add_field(name="Jingles", value=str(len(jingle_urls)), inline=True)
-        embed.add_field(name="Song countdown", value=f"{settings['break_counter']} song(s)" if settings["min_songs_until_break"] and settings["max_songs_until_break"] else "Disabled", inline=True)
+        embed.add_field(name="Song countdown", value=song_countdown, inline=True)
         embed.add_field(name="Time interval", value=f"{settings['time_interval_minutes']} minute(s)" if settings["time_interval_minutes"] else "Disabled", inline=True)
+        embed.add_field(name="Time countdown", value=time_countdown, inline=True)
         embed.add_field(
             name="Ads per break",
             value=f"{settings['min_ads_per_break']}-{settings['max_ads_per_break']}",
@@ -832,6 +858,7 @@ class RedAudioRadio(commands.Cog):
     async def adbreak_status(self, ctx: commands.Context):
         """Show current adbreak settings and runtime status."""
         settings = await self.config.guild(ctx.guild).all()
+        song_countdown, time_countdown = self._break_countdown(settings, ctx.guild.id)
         try:
             player = lavalink.get_player(ctx.guild.id)
         except Exception:
@@ -843,8 +870,9 @@ class RedAudioRadio(commands.Cog):
             value=f"{settings['min_songs_until_break']}-{settings['max_songs_until_break']} song(s)",
             inline=True,
         )
-        embed.add_field(name="Song countdown", value=f"{settings['break_counter']} song(s)" if settings["min_songs_until_break"] and settings["max_songs_until_break"] else "Disabled", inline=True)
+        embed.add_field(name="Song countdown", value=song_countdown, inline=True)
         embed.add_field(name="Time interval", value=f"{settings['time_interval_minutes']} minute(s)" if settings["time_interval_minutes"] else "Disabled", inline=True)
+        embed.add_field(name="Time countdown", value=time_countdown, inline=True)
         embed.add_field(
             name="Ads per break",
             value=f"{settings['min_ads_per_break']}-{settings['max_ads_per_break']}",
