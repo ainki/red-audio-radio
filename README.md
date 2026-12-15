@@ -48,9 +48,12 @@ Library maintenance commands:
 2. `[p]adbreak removejingle <number>`
 3. `[p]adbreak refreshmeta`
 4. `[p]adbreak resetcounter`
+5. `[p]adbreak search <text>` searches ads and jingles by title, author, or source. Results show the corresponding list numbers.
+6. `[p]adbreak cleanup` previews up to 10 files with cog-generated names that are not referenced in any ad break library, from this server's current and legacy download folders. Confirm to delete only the files shown; repeat to review additional files. Check whether files are used elsewhere in Audio before deleting them. Changed files, symlinks, and hidden files are skipped. Wait for library additions and downloads to finish first.
 
 Helpful inspection commands:
 
 1. `[p]adbreak` shows the song and time countdowns. A time countdown that is due waits for the next eligible track to finish.
 2. `[p]adbreak status` shows the same countdowns and player status.
 3. `[p]adbreak preview` shows a sample break selection.
+4. `[p]adbreak preview ad <number>` and `[p]adbreak preview jingle <number>` play the selected track if Audio is idle, or queue it next without interrupting the current track. Audio must already be connected to a voice channel. Previews do not count as ad breaks or change recent-ad history.

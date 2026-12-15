@@ -20,7 +20,7 @@ import discord
 import lavalink
 import yt_dlp
 
-from redbot.core import Config, commands
+from redbot.core import Config, commands, data_manager
 
 try:
     from redbot.cogs.audio.audio_dataclasses import Query
@@ -102,6 +102,102 @@ class AdbreakListView(discord.ui.View):
         self.stop()
 
 
+class SearchResultsView(discord.ui.View):
+    def __init__(self, cog, ctx, pages):
+        super().__init__(timeout=180)
+        self.cog, self.ctx, self.pages = cog, ctx, pages
+        self.page = 0
+        self.message = None
+        self._sync_buttons()
+
+    def _sync_buttons(self):
+        self.previous.disabled = self.page == 0
+        self.next.disabled = self.page >= len(self.pages) - 1
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.ctx.author.id:
+            await interaction.response.send_message("Only the person who ran the command can use these controls.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self):
+        for child in self.children:
+            child.disabled = True
+        if self.message:
+            with contextlib.suppress(discord.HTTPException):
+                await self.message.edit(view=self)
+
+    async def _show(self, interaction):
+        self._sync_buttons()
+        embed = await self.cog._base_embed(self.ctx, "Ad break · Search", self.pages[self.page])
+        embed.set_footer(text=f"{self.ctx.guild.name} | Page {self.page + 1}/{len(self.pages)} | Numbers may change if lists are edited")
+        await interaction.response.edit_message(embed=embed, view=self)
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def previous(self, interaction, button):
+        self.page -= 1
+        await self._show(interaction)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    async def next(self, interaction, button):
+        self.page += 1
+        await self._show(interaction)
+
+    @discord.ui.button(label="Close", style=discord.ButtonStyle.danger)
+    async def close(self, interaction, button):
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(view=self)
+        self.stop()
+
+
+class CleanupView(discord.ui.View):
+    def __init__(self, cog, ctx, candidates):
+        super().__init__(timeout=180)
+        self.cog, self.ctx, self.candidates = cog, ctx, candidates
+        self.message = None
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.ctx.author.id:
+            await interaction.response.send_message("Only the person who ran the command can confirm cleanup.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self):
+        for child in self.children:
+            child.disabled = True
+        if self.message:
+            with contextlib.suppress(discord.HTTPException):
+                await self.message.edit(view=self)
+
+    @discord.ui.button(label="Delete shown files", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(view=self)
+        self.stop()
+        try:
+            if not await self.ctx.command.can_run(self.ctx):
+                raise commands.CheckFailure()
+            deleted, skipped, failed = await self.cog._cleanup_files(self.ctx.guild, self.candidates)
+            message = f"Cleanup complete: {deleted} deleted, {skipped} skipped, {failed} failed."
+        except commands.CheckFailure:
+            message = "Cleanup cancelled: you no longer have permission to manage this library."
+        except RuntimeError as exc:
+            message = f"Cleanup cancelled: {exc}."
+        except Exception:
+            log.exception("Cleanup failed for guild %s", self.ctx.guild.id)
+            message = "Cleanup failed. No further files were deleted; check the bot logs."
+        await interaction.edit_original_response(embed=await self.cog._base_embed(self.ctx, "Ad break · Cleanup", message), view=self)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(embed=await self.cog._base_embed(self.ctx, "Ad break · Cleanup", "Cleanup cancelled. No files were deleted."), view=self)
+        self.stop()
+
+
 class RedAudioRadio(commands.Cog):
     """Injects configured ad or jingle tracks between audio songs."""
 
@@ -110,6 +206,7 @@ class RedAudioRadio(commands.Cog):
         self._pending_break_tracks: dict[int, set[int]] = {}
         self._break_in_progress: set[int] = set()
         self._pre_break_volume: dict[int, int] = {}
+        self._active_downloads: dict[int, int] = {}
         self.config = Config.get_conf(self, identifier=2310625601, force_registration=True)
         self.config.register_guild(
             enabled=False,
@@ -261,6 +358,72 @@ class RedAudioRadio(commands.Cog):
         directory = Path(local_folder) / "red-audio-radio" / str(guild.id)
         directory.mkdir(parents=True, exist_ok=True)
         return directory
+
+    def _cleanup_directories(self, guild: discord.Guild) -> list[Path]:
+        directories = [data_manager.cog_data_path(self) / "downloads" / str(guild.id)]
+        local_folder = getattr(self._audio_cog(), "local_folder_current_path", None)
+        if local_folder:
+            directories.append(Path(local_folder) / "red-audio-radio" / str(guild.id))
+        return [path.resolve() for path in directories if path.is_dir() and not path.is_symlink()]
+
+    async def _referenced_files(self) -> set[Path]:
+        referenced = set()
+        for settings in (await self.config.all_guilds()).values():
+            for entry in settings.get("ad_urls", []) + settings.get("jingle_urls", []):
+                source = self._entry_url(entry)
+                parsed = urlparse(source)
+                if parsed.scheme == "file":
+                    source = unquote(parsed.path)
+                elif parsed.scheme:
+                    continue
+                path = Path(source).expanduser()
+                if path.is_absolute():
+                    referenced.add(path.resolve())
+                elif source:
+                    # Preserve matching names when a saved source is a relative local path.
+                    referenced.add(Path(path.name))
+        return referenced
+
+    @staticmethod
+    def _file_snapshot(path: Path):
+        if path.is_symlink() or not path.is_file():
+            return None
+        stat = path.stat()
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    async def _unused_downloads(self, guild: discord.Guild):
+        referenced = await self._referenced_files()
+        candidates = []
+        for directory in self._cleanup_directories(guild):
+            for path in sorted(directory.iterdir()):
+                # Only consider filenames produced by the cog's download commands.
+                if not re.fullmatch(r"(?:media-[a-z0-9_]{8}|[A-Za-z0-9._-]+-[0-9a-f]{12})\.[A-Za-z0-9]+", path.name):
+                    continue
+                if path in referenced or Path(path.name) in referenced:
+                    continue
+                snapshot = self._file_snapshot(path)
+                if snapshot is not None:
+                    candidates.append((path, snapshot))
+        return candidates
+
+    async def _cleanup_files(self, guild: discord.Guild, candidates):
+        referenced = await self._referenced_files()
+        directories = set(self._cleanup_directories(guild))
+        if self._active_downloads:
+            raise RuntimeError("a library addition or download is in progress; wait for it to finish")
+        deleted = skipped = failed = 0
+        for path, snapshot in candidates:
+            try:
+                if (path.parent not in directories or path in referenced or Path(path.name) in referenced
+                        or self._file_snapshot(path) != snapshot):
+                    skipped += 1
+                    continue
+                path.unlink()
+                deleted += 1
+            except OSError:
+                log.exception("Could not delete unused download %s", path)
+                failed += 1
+        return deleted, skipped, failed
 
     def _download_filename(self, response: aiohttp.ClientResponse, source_url: str) -> str:
         content_disposition = response.headers.get("Content-Disposition", "")
@@ -755,6 +918,7 @@ class RedAudioRadio(commands.Cog):
         return uri
 
     def _build_break_track(self, player: lavalink.Player, guild: discord.Guild, track, is_jingle: bool):
+        track.extras.pop("red_audio_radio_preview", None)
         track.extras.update(
             {
                 "red_audio_radio_ad": True,
@@ -921,7 +1085,7 @@ class RedAudioRadio(commands.Cog):
             embed.add_field(name="Queued tracks", value=str(len(getattr(player, "queue", []))), inline=True)
         await self._safe_ctx_send(ctx, embed=embed)
 
-    @adbreak.command(name="preview")
+    @adbreak.group(name="preview", invoke_without_command=True)
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_preview(self, ctx: commands.Context):
@@ -966,6 +1130,50 @@ class RedAudioRadio(commands.Cog):
                 standalone_lines.append(self._format_pool_line(index, {'url': track['uri'], 'title': track['title'], 'author': track['author']}))
             embed.add_field(name="Between-song jingle", value="\n".join(standalone_lines), inline=False)
         await self._safe_ctx_send(ctx, embed=embed)
+
+    async def _preview_single(self, ctx: commands.Context, key: str, index: int, label: str):
+        entries = await self.config.guild(ctx.guild).get_attr(key)()
+        if index < 1 or index > len(entries):
+            return await self._send_notice(ctx, f"That {label} number does not exist.")
+        try:
+            player = lavalink.get_player(ctx.guild.id)
+        except Exception:
+            player = None
+        if player is None or getattr(player, "channel", None) is None:
+            return await self._send_notice(ctx, "Connect Audio to a voice channel before previewing a track.")
+        entry = entries[index - 1]
+        try:
+            track = await self._resolve_track(ctx.guild, self._entry_url(entry))
+        except Exception:
+            log.exception("Could not resolve %s preview for guild %s", label, ctx.guild.id)
+            track = None
+        if track is None:
+            return await self._send_notice(ctx, f"Could not load {label} #{index}. Check that its source is accessible to Audio.")
+        track = self._build_break_track(player, ctx.guild, track, key == "jingle_urls")
+        for marker in ("red_audio_radio_break_end", "red_audio_radio_volume_start", "red_audio_radio_volume_end", "red_audio_radio_source"):
+            track.extras.pop(marker, None)
+        track.extras["red_audio_radio_preview"] = True
+        player.queue.insert(0, track)
+        if not player.is_playing and getattr(player, "current", None) is None:
+            await player.play()
+            action = "Playing"
+        else:
+            action = "Queued next"
+        await self._send_notice(ctx, f"{action}: {label} #{index} — {self._entry_title(entry)}")
+
+    @adbreak_preview.command(name="ad")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_preview_ad(self, ctx: commands.Context, index: int):
+        """Play or queue one ad by its list number."""
+        await self._preview_single(ctx, "ad_urls", index, "ad")
+
+    @adbreak_preview.command(name="jingle")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_preview_jingle(self, ctx: commands.Context, index: int):
+        """Play or queue one jingle by its list number."""
+        await self._preview_single(ctx, "jingle_urls", index, "jingle")
 
     @adbreak.command(name="now")
     @commands.guild_only()
@@ -1108,6 +1316,21 @@ class RedAudioRadio(commands.Cog):
         await self._send_notice(ctx, f"Use `{ctx.clean_prefix}adbreak download ad <url>` or `{ctx.clean_prefix}adbreak download jingle <url>`.")
 
     async def _download_and_store(self, ctx: commands.Context, source_url: str, key: str, label: str):
+        async with self._library_change(ctx.guild):
+            await self._download_and_store_active(ctx, source_url, key, label)
+
+    @contextlib.asynccontextmanager
+    async def _library_change(self, guild):
+        guild_id = guild.id
+        self._active_downloads[guild_id] = self._active_downloads.get(guild_id, 0) + 1
+        try:
+            yield
+        finally:
+            self._active_downloads[guild_id] -= 1
+            if not self._active_downloads[guild_id]:
+                del self._active_downloads[guild_id]
+
+    async def _download_and_store_active(self, ctx: commands.Context, source_url: str, key: str, label: str):
         source_url = source_url.strip()
         progress_message = await self._send_notice(ctx, f"Downloading {label.lower()} media...")
         downloaded_path = None
@@ -1159,11 +1382,12 @@ class RedAudioRadio(commands.Cog):
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_add(self, ctx: commands.Context, *, ad_url: str):
         """Add an ad track URL, local file path, or search query."""
-        ad_entries = await self.config.guild(ctx.guild).ad_urls()
-        normalized_source = self._normalize_track_source(ad_url)
-        track = await self._resolve_track(ctx.guild, normalized_source)
-        ad_entries.append(self._build_pool_entry(normalized_source, track))
-        await self.config.guild(ctx.guild).ad_urls.set(ad_entries)
+        async with self._library_change(ctx.guild):
+            ad_entries = await self.config.guild(ctx.guild).ad_urls()
+            normalized_source = self._normalize_track_source(ad_url)
+            track = await self._resolve_track(ctx.guild, normalized_source)
+            ad_entries.append(self._build_pool_entry(normalized_source, track))
+            await self.config.guild(ctx.guild).ad_urls.set(ad_entries)
         await self._send_notice(ctx, f"Added ad #{len(ad_entries)}: {self._entry_title(ad_entries[-1])}")
 
     @adbreak.command(name="addjingle")
@@ -1171,11 +1395,12 @@ class RedAudioRadio(commands.Cog):
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_addjingle(self, ctx: commands.Context, *, jingle_url: str):
         """Add a station jingle URL, local file path, or search query."""
-        jingle_entries = await self.config.guild(ctx.guild).jingle_urls()
-        normalized_source = self._normalize_track_source(jingle_url)
-        track = await self._resolve_track(ctx.guild, normalized_source)
-        jingle_entries.append(self._build_pool_entry(normalized_source, track))
-        await self.config.guild(ctx.guild).jingle_urls.set(jingle_entries)
+        async with self._library_change(ctx.guild):
+            jingle_entries = await self.config.guild(ctx.guild).jingle_urls()
+            normalized_source = self._normalize_track_source(jingle_url)
+            track = await self._resolve_track(ctx.guild, normalized_source)
+            jingle_entries.append(self._build_pool_entry(normalized_source, track))
+            await self.config.guild(ctx.guild).jingle_urls.set(jingle_entries)
         await self._send_notice(ctx, f"Added jingle #{len(jingle_entries)}: {self._entry_title(jingle_entries[-1])}")
 
     @adbreak.command(name="refreshmeta")
@@ -1263,6 +1488,64 @@ class RedAudioRadio(commands.Cog):
         message = await self._safe_ctx_send(ctx, embed=embed, view=view)
         view.message = message
 
+    @adbreak.command(name="search")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_search(self, ctx: commands.Context, *, query: str):
+        """Search ad and jingle titles, authors, and sources."""
+        query = query.strip().casefold()
+        if not query:
+            return await self._send_notice(ctx, "Enter a search term.")
+        settings = await self.config.guild(ctx.guild).all()
+        lines = []
+        for key, label in (("ad_urls", "Ad"), ("jingle_urls", "Jingle")):
+            for index, entry in enumerate(settings[key], start=1):
+                fields = [self._entry_title(entry), self._entry_author(entry), self._entry_url(entry)]
+                if isinstance(entry, dict):
+                    fields.append(entry.get("source_url", ""))
+                if any(query in str(value).casefold() for value in fields):
+                    lines.append(f"**{label}** · {self._format_pool_line(index, entry, 110)}")
+        if not lines:
+            return await self._send_notice(ctx, "No ads or jingles matched your search.")
+        pages = ["\n".join(lines[start:start + 10]) for start in range(0, len(lines), 10)]
+        view = SearchResultsView(self, ctx, pages)
+        embed = await self._base_embed(ctx, "Ad break · Search", pages[0])
+        embed.set_footer(text=f"{ctx.guild.name} | Page 1/{len(pages)} | Numbers may change if lists are edited")
+        view.message = await self._safe_ctx_send(ctx, embed=embed, view=view)
+
+    @adbreak.command(name="cleanup")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_cleanup(self, ctx: commands.Context):
+        """Preview unused downloaded files and confirm before deleting them."""
+        if self._active_downloads:
+            return await self._send_notice(ctx, "Wait for active library additions and downloads to finish before cleanup.")
+        try:
+            candidates = await self._unused_downloads(ctx.guild)
+        except OSError:
+            log.exception("Could not scan downloads for guild %s", ctx.guild.id)
+            return await self._send_notice(ctx, "Could not scan the download folders. Check the bot logs.")
+        if not candidates:
+            return await self._send_notice(ctx, "No unused files were found in this server's available download folders.")
+        selected, lines = [], []
+        for path, snapshot in candidates:
+            name = discord.utils.escape_markdown(path.name.replace("\n", "\\n").replace("\r", "\\r"))
+            line = f"• {name} — {snapshot[2]:,} bytes\n  `{discord.utils.escape_markdown(str(path.parent))}`"
+            if len("\n".join(lines + [line])) > 3000 or len(selected) == 10:
+                break
+            selected.append((path, snapshot))
+            lines.append(line)
+        if not selected:
+            return await self._send_notice(ctx, "The first filename is too long to display safely; no files were selected.")
+        remaining = len(candidates) - len(selected)
+        description = ("These files are not referenced in any ad break library. "
+                       "Check whether they are used elsewhere before confirming deletion:\n\n") + "\n".join(lines)
+        if remaining:
+            description += f"\n\n{remaining} more file(s) are not included. Run cleanup again to review them."
+        view = CleanupView(self, ctx, selected)
+        embed = await self._base_embed(ctx, "Ad break · Cleanup", description)
+        view.message = await self._safe_ctx_send(ctx, embed=embed, view=view)
+
     @adbreak.command(name="resetcounter")
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
@@ -1283,7 +1566,7 @@ class RedAudioRadio(commands.Cog):
             return
 
         extras = getattr(track, "extras", {}) or {}
-        if extras.get("red_audio_radio_ad") and not extras.get("red_audio_radio_jingle"):
+        if extras.get("red_audio_radio_ad") and not extras.get("red_audio_radio_jingle") and not extras.get("red_audio_radio_preview"):
             source = extras.get("red_audio_radio_source")
             if source:
                 recent = await self.config.guild(guild).recent_ads()
