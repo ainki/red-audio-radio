@@ -24,7 +24,7 @@ class DownloadMetadataTest(unittest.TestCase):
                 pass
 
             def extract_info(self, url, download):
-                Path(captured["outtmpl"].replace("%(ext)s", "webm")).write_bytes(b"audio")
+                Path(captured["outtmpl"].replace("%(ext)s", "mp3")).write_bytes(b"audio")
                 return {"title": "Video title", "channel": "Channel name"}
 
         def parse_options(args):
@@ -38,8 +38,11 @@ class DownloadMetadataTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path, metadata = namespace["_download_page_media"](None, Path(directory), "https://example.com")
             self.assertEqual(path.read_bytes(), b"audio")
+            self.assertEqual(path.suffix, ".mp3")
             self.assertEqual(metadata, {"title": "Video title", "author": "Channel name"})
             self.assertIn("--embed-metadata", captured["args"])
+            self.assertIn("--extract-audio", captured["args"])
+            self.assertEqual(captured["args"][captured["args"].index("--audio-format") + 1], "mp3")
             self.assertIn("%(channel,uploader|)s:%(meta_artist)s", captured["args"])
 
 

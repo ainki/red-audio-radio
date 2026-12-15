@@ -24,7 +24,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         async def get_entries(): return [{"url": "first"}, {"url": "second"}]
         config = SimpleNamespace(guild=lambda guild: SimpleNamespace(get_attr=lambda key: get_entries))
         track = SimpleNamespace(extras={})
-        async def resolve(guild, source):
+        async def resolve(guild, source, diagnostics=None):
             self.assertEqual(source, "second")
             return track
         messages = []

@@ -472,6 +472,7 @@ class RedAudioRadio(commands.Cog):
                 "quiet": True,
                 "no_warnings": True,
                 "postprocessors": yt_dlp.parse_options([
+                    "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192K",
                     "--parse-metadata", "%(title)s:%(meta_title)s",
                     "--parse-metadata", "%(channel,uploader|)s:%(meta_artist)s",
                     "--embed-metadata", "--no-embed-chapters", "--no-embed-info-json",
@@ -483,7 +484,7 @@ class RedAudioRadio(commands.Cog):
             except yt_dlp.utils.DownloadError as exc:
                 raise ValueError(f"Could not extract media: {exc}") from exc
             files = [path for path in Path(temp_dir).iterdir() if path.is_file()]
-            if len(files) != 1 or not 0 < files[0].stat().st_size <= DOWNLOAD_MAX_BYTES:
+            if len(files) != 1 or files[0].suffix.lower() != ".mp3" or not 0 < files[0].stat().st_size <= DOWNLOAD_MAX_BYTES:
                 raise ValueError("The extracted media is empty, too large, or incomplete.")
             # Use a unique name so a failed registration cannot delete an existing download.
             with tempfile.NamedTemporaryFile(dir=directory, prefix="media-", suffix=files[0].suffix, delete=False) as target:
@@ -962,8 +963,11 @@ class RedAudioRadio(commands.Cog):
             if getattr(player, "volume", None) != previous_volume:
                 await player.set_volume(previous_volume)
 
-    async def _resolve_track(self, guild: discord.Guild, track_url: str):
+    async def _resolve_track(self, guild: discord.Guild, track_url: str, diagnostics: dict | None = None):
         track_url = self._normalize_track_source(track_url)
+        if diagnostics is not None and Path(track_url).is_absolute():
+            path = Path(track_url)
+            diagnostics["local_file"] = "found" if path.is_file() else "not found or inaccessible"
         audio_cog = self._audio_cog()
         try:
             player = lavalink.get_player(guild.id)
@@ -973,9 +977,14 @@ class RedAudioRadio(commands.Cog):
         query = track_url
         if audio_cog is not None and Query is not None:
             query = Query.process_input(track_url, audio_cog.local_folder_current_path)
+        if diagnostics is not None:
+            diagnostics["audio_local"] = bool(getattr(query, "is_local", False))
 
         if player is not None and getattr(query, "is_local", False):
             result = await player.load_tracks(str(query))
+            if diagnostics is not None and not getattr(result, "tracks", None):
+                diagnostics["load_type"] = str(getattr(result, "load_type", "unknown"))
+                diagnostics["error"] = getattr(result, "exception_message", None)
             return result.tracks[0] if result and getattr(result, "tracks", None) else None
 
         if player is not None and audio_cog is not None and getattr(audio_cog, "api_interface", None) is not None:
@@ -999,6 +1008,9 @@ class RedAudioRadio(commands.Cog):
         result = await player.load_tracks(str(query))
         if result and getattr(result, "tracks", None):
             return result.tracks[0]
+        if diagnostics is not None:
+            diagnostics["load_type"] = str(getattr(result, "load_type", "unknown"))
+            diagnostics["error"] = getattr(result, "exception_message", None)
         return None
 
     @commands.group(name="adbreak", invoke_without_command=True)
@@ -1126,13 +1138,28 @@ class RedAudioRadio(commands.Cog):
         if player is None or getattr(player, "channel", None) is None:
             return await self._send_notice(ctx, "Connect Audio to a voice channel before previewing a track.")
         entry = entries[index - 1]
+        diagnostics = {}
         try:
-            track = await self._resolve_track(ctx.guild, self._entry_url(entry))
-        except Exception:
+            track = await self._resolve_track(ctx.guild, self._entry_url(entry), diagnostics=diagnostics)
+        except Exception as exc:
             log.exception("Could not resolve %s preview for guild %s", label, ctx.guild.id)
+            diagnostics["exception"] = type(exc).__name__
             track = None
         if track is None:
-            return await self._send_notice(ctx, f"Could not load {label} #{index}. Check that its source is accessible to Audio.")
+            details = []
+            if "local_file" in diagnostics:
+                details.append(f"File on Red's host: {diagnostics['local_file']}")
+                details.append(f"Recognized as local by Audio: {'yes' if diagnostics.get('audio_local') else 'no'}")
+            if diagnostics.get("load_type"):
+                details.append(f"Lavalink result: {diagnostics['load_type']}")
+            if diagnostics.get("exception"):
+                details.append(f"Lookup error: {diagnostics['exception']}; check the bot logs")
+            if diagnostics.get("error"):
+                # Lavalink errors can include the source URL and its credentials.
+                error = re.sub(r"https?://\S+", "[URL omitted]", str(diagnostics["error"]))
+                details.append(f"Lavalink error: {self._truncate_text(error, 300)}")
+            details.append("If the file is present, check that Lavalink can access it at the same path and that local playback is enabled.")
+            return await self._send_notice(ctx, f"Could not load {label} #{index}.\n" + "\n".join(details))
         track = self._build_break_track(player, ctx.guild, track, key == "jingle_urls")
         for marker in ("red_audio_radio_break_end", "red_audio_radio_volume_start", "red_audio_radio_volume_end", "red_audio_radio_source"):
             track.extras.pop(marker, None)

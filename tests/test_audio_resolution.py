@@ -23,6 +23,25 @@ def load_cog(player, query_type):
 
 
 class AudioResolutionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_local_lookup_records_lavalink_reason(self):
+        async def load(query):
+            return SimpleNamespace(tracks=[], load_type="LOAD_FAILED", exception_message="Unsupported format")
+        class LocalQuery:
+            @staticmethod
+            def process_input(source, folder):
+                class Result:
+                    is_local = True
+                    def __str__(self): return source
+                return Result()
+        cog = load_cog(SimpleNamespace(load_tracks=load), LocalQuery)
+        cog._normalize_track_source = lambda value: value
+        cog._audio_cog = lambda: SimpleNamespace(local_folder_current_path=Path("/tmp"), api_interface=None)
+        with tempfile.NamedTemporaryFile() as file:
+            diagnostics = {}
+            self.assertIsNone(await cog._resolve_track(SimpleNamespace(id=1), file.name, diagnostics=diagnostics))
+        self.assertEqual(diagnostics, {"local_file": "found", "audio_local": True,
+                                       "load_type": "LOAD_FAILED", "error": "Unsupported format"})
+
     async def test_local_files_use_parsed_query_and_correct_download_directory(self):
         calls = []
         async def load(query):
