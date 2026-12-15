@@ -16,6 +16,7 @@ Basic usage:
 3. `[p]adbreak download ad <direct-media-url>`
 4. `[p]adbreak download jingle <direct-media-url>`
 5. `[p]adbreak interval 2 5`
+   `[p]adbreak timeinterval 20` enables a 20-minute interval; use `0` to disable it.
 6. `[p]adbreak adcount 1 3`
 7. `[p]adbreak jinglechance 25`
 8. `[p]adbreak breakjingles true`
@@ -27,6 +28,7 @@ Basic usage:
 Behavior notes:
 
 1. `adbreak interval 2 5` means ad breaks trigger after a random 2 to 5 normal songs.
+   The optional time interval runs alongside the song interval: whichever is reached first triggers a break after the current track finishes. Both reset after a break. Time is elapsed clock time, including pauses and idle time; the clock starts when the interval is configured or breaks are enabled, and resets when a break finishes.
 2. `adbreak adcount 1 3` means each break targets a random 1 to 3 ads (default is `1-3`).
 3. `adbreak jinglechance 25` means there is a 25% chance to play a random standalone jingle between normal songs.
 4. `adbreak breakjingles true` makes ad breaks play a random jingle at the start and end of the break.

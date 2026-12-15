@@ -9,6 +9,7 @@ from pathlib import Path
 import random
 import re
 import tempfile
+import time
 from types import SimpleNamespace
 from typing import Optional
 from urllib.parse import unquote, urlparse
@@ -115,6 +116,8 @@ class RedAudioRadio(commands.Cog):
             min_ads_per_break=1,
             max_ads_per_break=3,
             break_counter=0,
+            time_interval_minutes=0,
+            last_break_at=0.0,
             jingle_chance=25,
             break_jingles_enabled=True,
             adbreak_volume=None,
@@ -651,6 +654,9 @@ class RedAudioRadio(commands.Cog):
         if not tracks:
             return
 
+        if is_break:
+            tracks[-1].extras["red_audio_radio_break_end"] = True
+
         if is_break and len(tracks) > 1:
             has_boundary_jingles = (
                 tracks[0].extras.get("red_audio_radio_jingle")
@@ -800,6 +806,7 @@ class RedAudioRadio(commands.Cog):
         embed.add_field(name="Ads", value=str(len(ad_urls)), inline=True)
         embed.add_field(name="Jingles", value=str(len(jingle_urls)), inline=True)
         embed.add_field(name="Next Break", value=f"{settings['break_counter']} song(s)", inline=True)
+        embed.add_field(name="Time Interval", value=f"{settings['time_interval_minutes']} minute(s)" if settings["time_interval_minutes"] else "Disabled", inline=True)
         embed.add_field(
             name="Ads per Break",
             value=f"{settings['min_ads_per_break']}-{settings['max_ads_per_break']}",
@@ -836,6 +843,7 @@ class RedAudioRadio(commands.Cog):
             inline=True,
         )
         embed.add_field(name="Next Break", value=f"{settings['break_counter']} song(s)", inline=True)
+        embed.add_field(name="Time Interval", value=f"{settings['time_interval_minutes']} minute(s)" if settings["time_interval_minutes"] else "Disabled", inline=True)
         embed.add_field(
             name="Ads per Break",
             value=f"{settings['min_ads_per_break']}-{settings['max_ads_per_break']}",
@@ -913,7 +921,7 @@ class RedAudioRadio(commands.Cog):
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_now(self, ctx: commands.Context):
-        """Insert an adbreak immediately without changing the countdown."""
+        """Insert an adbreak after the current track and reset both intervals."""
         try:
             player = lavalink.get_player(ctx.guild.id)
         except Exception:
@@ -945,6 +953,10 @@ class RedAudioRadio(commands.Cog):
             return await self._safe_ctx_send(ctx, "None of the configured adbreak tracks could be played.")
 
         await self._enqueue_injected_tracks(ctx.guild, player, queued_tracks, is_break=True)
+        await self.config.guild(ctx.guild).break_counter.set(self._pick_break_interval(
+            settings["min_songs_until_break"], settings["max_songs_until_break"]
+        ))
+        await self.config.guild(ctx.guild).last_break_at.set(time.time())
         await self._safe_ctx_send(ctx, f"Inserted an adbreak with {len(queued_tracks)} track(s).")
 
     @adbreak.command(name="toggle")
@@ -954,6 +966,8 @@ class RedAudioRadio(commands.Cog):
         """Toggle automatic break insertion."""
         current = await self.config.guild(ctx.guild).enabled()
         await self.config.guild(ctx.guild).enabled.set(not current)
+        if not current:
+            await self.config.guild(ctx.guild).last_break_at.set(time.time())
         await self._safe_ctx_send(ctx, f"Breaks are now {'enabled' if not current else 'disabled'}.")
 
     @adbreak.command(name="interval")
@@ -976,6 +990,18 @@ class RedAudioRadio(commands.Cog):
             ctx,
             f"Break interval set to {minimum}-{maximum} song(s). Next break in {next_break} song(s).",
         )
+
+    @adbreak.command(name="timeinterval")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_timeinterval(self, ctx: commands.Context, minutes: int):
+        """Set the time between breaks in minutes, or 0 to disable it."""
+        if minutes < 0:
+            return await self._safe_ctx_send(ctx, "The interval must be 0 or greater.")
+        await self.config.guild(ctx.guild).time_interval_minutes.set(minutes)
+        await self.config.guild(ctx.guild).last_break_at.set(time.time())
+        message = f"Time interval set to {minutes} minute(s)." if minutes else "Time interval disabled."
+        await self._safe_ctx_send(ctx, message)
 
     @adbreak.command(name="adcount")
     @commands.guild_only()
@@ -1222,6 +1248,10 @@ class RedAudioRadio(commands.Cog):
             return
 
         extras = getattr(track, "extras", {}) or {}
+        if not extras.get("red_audio_radio_ad") and not extras.get("red_audio_radio_jingle"):
+            settings = await self.config.guild(guild).all()
+            if settings["enabled"] and settings["time_interval_minutes"] and not settings["last_break_at"]:
+                await self.config.guild(guild).last_break_at.set(time.time())
         if not extras.get("red_audio_radio_volume_start"):
             return
 
@@ -1246,15 +1276,14 @@ class RedAudioRadio(commands.Cog):
                 self._pending_break_tracks.pop(guild.id, None)
 
             extras = getattr(track, "extras", {}) or {}
+            if extras.get("red_audio_radio_break_end"):
+                await self.config.guild(guild).last_break_at.set(time.time())
             if extras.get("red_audio_radio_volume_end"):
                 await self._restore_break_volume(guild)
             return
 
         extras = getattr(track, "extras", {}) or {}
         if extras.get("red_audio_radio_ad") or extras.get("red_audio_radio_jingle"):
-            return
-
-        if getattr(requester, "id", None) == getattr(guild.me, "id", None):
             return
 
         settings = await self.config.guild(guild).all()
@@ -1266,29 +1295,32 @@ class RedAudioRadio(commands.Cog):
 
         player = lavalink.get_player(guild.id)
         autoplay_enabled = await self._audio_autoplay_enabled(guild)
-        if not player.queue and not autoplay_enabled:
-            return
-
         min_songs_until_break = settings["min_songs_until_break"]
         max_songs_until_break = settings["max_songs_until_break"]
         break_counter = settings["break_counter"]
-        break_triggered = False
+        interval = settings["time_interval_minutes"]
+        last_break = settings["last_break_at"]
+        if interval and not last_break:
+            last_break = time.time()
+            await self.config.guild(guild).last_break_at.set(last_break)
+        break_triggered = bool(interval and time.time() - last_break >= interval * 60)
+        if not break_triggered and (not player.queue and not autoplay_enabled
+                                    or getattr(requester, "id", None) == getattr(guild.me, "id", None)):
+            return
 
         if min_songs_until_break > 0 and max_songs_until_break > 0:
             break_counter -= 1
-            if break_counter > 0:
+            if break_counter > 0 and not break_triggered:
                 await self.config.guild(guild).break_counter.set(break_counter)
-            else:
+            elif break_counter <= 0:
                 break_triggered = True
-                self._break_in_progress.add(guild.id)
-                next_break = self._pick_break_interval(min_songs_until_break, max_songs_until_break)
-                await self.config.guild(guild).break_counter.set(next_break)
 
         if not break_triggered:
             standalone_tracks = await self._maybe_collect_standalone_jingle(guild, settings, player)
             await self._enqueue_injected_tracks(guild, player, standalone_tracks)
             return
 
+        self._break_in_progress.add(guild.id)
         try:
             ad_count = min(len(settings["ad_urls"]), self._pick_target_ads(settings))
             if ad_count <= 0:
@@ -1315,6 +1347,10 @@ class RedAudioRadio(commands.Cog):
                 return
 
             await self._enqueue_injected_tracks(guild, player, queued_tracks, is_break=True)
+            await self.config.guild(guild).break_counter.set(
+                self._pick_break_interval(min_songs_until_break, max_songs_until_break)
+            )
+            await self.config.guild(guild).last_break_at.set(time.time())
         finally:
             self._break_in_progress.discard(guild.id)
 
