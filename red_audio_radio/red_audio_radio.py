@@ -1429,7 +1429,7 @@ class RedAudioRadio(commands.Cog):
             entry = self._build_pool_entry(str(stored_path), track)
             entry.update({"managed_file": True, "source_url": source_url})
             if normalized_path:
-                entry["normalized_lufs"] = -16
+                entry["normalized_lufs"] = -14
                 entry["original_file"] = str(downloaded_path)
             for key_name in ("title", "author"):
                 if metadata.get(key_name):
@@ -1462,7 +1462,7 @@ class RedAudioRadio(commands.Cog):
         try:
             process = await asyncio.create_subprocess_exec(
                 "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source),
-                "-map", "0:a:0", "-map_metadata", "0", "-vn", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-map", "0:a:0", "-map_metadata", "0", "-vn", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
                 "-ar", "44100", "-b:a", "192k", "-y", str(target),
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
             )
@@ -1499,10 +1499,10 @@ class RedAudioRadio(commands.Cog):
                 entries = await self.config.guild(ctx.guild).ad_urls()
                 updated = skipped = failed = 0
                 for entry in entries:
-                    if not isinstance(entry, dict) or not entry.get("managed_file") or entry.get("normalized_lufs") == -16:
+                    if not isinstance(entry, dict) or not entry.get("managed_file") or entry.get("normalized_lufs") == -14:
                         skipped += 1
                         continue
-                    source = Path(self._normalize_track_source(self._entry_url(entry)))
+                    source = Path(self._normalize_track_source(entry.get("original_file") or self._entry_url(entry)))
                     if not source.is_absolute() or not source.is_file():
                         skipped += 1
                         continue
@@ -1515,7 +1515,7 @@ class RedAudioRadio(commands.Cog):
                             target.unlink(missing_ok=True)
                             skipped += 1
                             continue
-                        replacement = {**entry, "url": str(target), "normalized_lufs": -16,
+                        replacement = {**entry, "url": str(target), "normalized_lufs": -14,
                                        "original_file": str(source)}
                         current[current.index(entry)] = replacement
                         save_attempted = True
