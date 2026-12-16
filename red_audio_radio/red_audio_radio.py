@@ -207,6 +207,7 @@ class RedAudioRadio(commands.Cog):
         self._break_in_progress: set[int] = set()
         self._pre_break_volume: dict[int, int] = {}
         self._active_downloads: dict[int, int] = {}
+        self._timer_tasks: dict[int, asyncio.Task] = {}
         self.config = Config.get_conf(self, identifier=2310625601, force_registration=True)
         self.config.register_guild(
             enabled=False,
@@ -888,8 +889,62 @@ class RedAudioRadio(commands.Cog):
             pending_tracks.add(id(break_track))
             player.queue.insert(0, break_track)
 
-        if not player.is_playing:
+        if not player.is_playing and getattr(player, "current", None) is None:
             await player.play()
+
+    def _schedule_timer(self, guild: discord.Guild) -> None:
+        task = self._timer_tasks.get(guild.id)
+        if task is None or task.done():
+            self._timer_tasks[guild.id] = asyncio.create_task(self._watch_time_interval(guild))
+
+    async def cog_load(self):
+        for guild in self.bot.guilds:
+            try:
+                player = lavalink.get_player(guild.id)
+            except Exception:
+                continue
+            if getattr(player, "current", None) is not None:
+                self._schedule_timer(guild)
+
+    def cog_unload(self):
+        for task in self._timer_tasks.values():
+            task.cancel()
+        self._timer_tasks.clear()
+
+    async def _watch_time_interval(self, guild: discord.Guild) -> None:
+        try:
+            while True:
+                settings = await self.config.guild(guild).all()
+                interval = settings["time_interval_minutes"]
+                if not settings["enabled"] or not interval:
+                    return
+                try:
+                    player = lavalink.get_player(guild.id)
+                except Exception:
+                    return
+                current = getattr(player, "current", None)
+                if current is None:
+                    return
+                extras = getattr(current, "extras", {}) or {}
+                if not (extras.get("red_audio_radio_ad") or extras.get("red_audio_radio_jingle")):
+                    last_break = settings["last_break_at"]
+                    if not last_break:
+                        last_break = time.time()
+                        await self.config.guild(guild).last_break_at.set(last_break)
+                    if time.time() - last_break >= interval * 60:
+                        pending = self._pending_break_tracks.get(guild.id, set())
+                        active = {id(track) for track in player.queue}
+                        active.add(id(current))
+                        pending.intersection_update(active)
+                        if not pending:
+                            self._pending_break_tracks.pop(guild.id, None)
+                            if await self._queue_automatic_break(guild, player, settings, timed=True):
+                                return
+                await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Time-based ad break scheduling failed for guild %s", guild.id)
 
     async def _maybe_collect_standalone_jingle(
         self, guild: discord.Guild, settings: dict, player: lavalink.Player
@@ -1241,6 +1296,7 @@ class RedAudioRadio(commands.Cog):
         await self.config.guild(ctx.guild).enabled.set(not current)
         if not current:
             await self.config.guild(ctx.guild).last_break_at.set(time.time())
+            self._schedule_timer(ctx.guild)
         await self._send_notice(ctx, f"Breaks are now {'enabled' if not current else 'disabled'}.")
 
     @adbreak.command(name="interval")
@@ -1273,6 +1329,8 @@ class RedAudioRadio(commands.Cog):
             return await self._send_notice(ctx, "The interval must be 0 or greater.")
         await self.config.guild(ctx.guild).time_interval_minutes.set(minutes)
         await self.config.guild(ctx.guild).last_break_at.set(time.time())
+        if minutes:
+            self._schedule_timer(ctx.guild)
         message = f"Time interval set to {minutes} minute(s)." if minutes else "Time interval disabled."
         await self._send_notice(ctx, message)
 
@@ -1595,6 +1653,7 @@ class RedAudioRadio(commands.Cog):
                 recent = [item for item in recent if item != source]
                 await self.config.guild(guild).recent_ads.set((recent + [source])[-RECENT_AD_LIMIT:])
         if not extras.get("red_audio_radio_ad") and not extras.get("red_audio_radio_jingle"):
+            self._schedule_timer(guild)
             settings = await self.config.guild(guild).all()
             if settings["enabled"] and settings["time_interval_minutes"] and not settings["last_break_at"]:
                 await self.config.guild(guild).last_break_at.set(time.time())
@@ -1666,11 +1725,17 @@ class RedAudioRadio(commands.Cog):
             await self._enqueue_injected_tracks(guild, player, standalone_tracks)
             return
 
+        await self._queue_automatic_break(guild, player, settings)
+
+    async def _queue_automatic_break(self, guild: discord.Guild, player: lavalink.Player,
+                                     settings: dict, *, timed: bool = False) -> bool:
+        if guild.id in self._break_in_progress or self._pending_break_tracks.get(guild.id):
+            return False
         self._break_in_progress.add(guild.id)
         try:
             ad_count = min(len(settings["ad_urls"]), self._pick_target_ads(settings))
             if ad_count <= 0:
-                return
+                return False
 
             break_jingles_enabled = settings["break_jingles_enabled"] and bool(settings["jingle_urls"])
 
@@ -1680,23 +1745,32 @@ class RedAudioRadio(commands.Cog):
             if break_jingles_enabled:
                 queued_tracks.extend(await self._collect_break_jingle(guild, player))
 
-            queued_tracks.extend(
-                await self._collect_pool_tracks(
-                    guild, "ad_urls", ad_count, seen_posters, player, False
-                )
-            )
+            ads = await self._collect_pool_tracks(guild, "ad_urls", ad_count, seen_posters, player, False)
+            if not ads:
+                return False
+            queued_tracks.extend(ads)
 
             if break_jingles_enabled:
                 queued_tracks.extend(await self._collect_break_jingle(guild, player))
 
-            if not queued_tracks:
-                return
+            if timed:
+                current_settings = await self.config.guild(guild).all()
+                interval = current_settings["time_interval_minutes"]
+                current = getattr(player, "current", None)
+                extras = getattr(current, "extras", {}) or {}
+                if (not current_settings["enabled"] or not interval or not current_settings["last_break_at"]
+                        or time.time() - current_settings["last_break_at"] < interval * 60
+                        or current is None or extras.get("red_audio_radio_ad") or extras.get("red_audio_radio_jingle")
+                        or self._pending_break_tracks.get(guild.id)):
+                    return False
+                settings = current_settings
 
             await self._enqueue_injected_tracks(guild, player, queued_tracks, is_break=True)
             await self.config.guild(guild).break_counter.set(
-                self._pick_break_interval(min_songs_until_break, max_songs_until_break)
+                self._pick_break_interval(settings["min_songs_until_break"], settings["max_songs_until_break"])
             )
             await self.config.guild(guild).last_break_at.set(time.time())
+            return True
         finally:
             self._break_in_progress.discard(guild.id)
 
