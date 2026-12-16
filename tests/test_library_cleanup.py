@@ -74,11 +74,14 @@ class CleanupTest(unittest.IsolatedAsyncioTestCase):
             for name in ("keep-aaaaaaaaaaaa.mp3", "changed-bbbbbbbbbbbb.mp3", "unused-cccccccccccc.mp3", "relative-dddddddddddd.mp3", ".partial"):
                 (target / name).write_bytes(b"audio")
             (legacy / "old-eeeeeeeeeeee.mp3").write_bytes(b"old")
+            (legacy / "backup-aaaaaaaaaaaa.mp3").write_bytes(b"backup")
             (target / "manual.mp3").write_bytes(b"manual")
             (target / "link-ffffffffffff.mp3").symlink_to(target / "unused-cccccccccccc.mp3")
             cog = load_cog(root / "cog")
             cog.config = Config()
-            cog.config.guilds = {456: {"ad_urls": [(target / "keep-aaaaaaaaaaaa.mp3").as_uri()], "jingle_urls": ["localtracks/relative-dddddddddddd.mp3"]}}
+            cog.config.guilds = {456: {"ad_urls": [(target / "keep-aaaaaaaaaaaa.mp3").as_uri(),
+                                                   {"url": "https://example.com", "original_file": str(legacy / "backup-aaaaaaaaaaaa.mp3")}],
+                                       "jingle_urls": ["localtracks/relative-dddddddddddd.mp3"]}}
             cog._audio_cog = lambda: SimpleNamespace(local_folder_current_path=audio)
             cog._active_downloads = {}
             guild = SimpleNamespace(id=123)
@@ -96,6 +99,7 @@ class CleanupTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((target / "unused-cccccccccccc.mp3").exists())
             self.assertTrue((target / "link-ffffffffffff.mp3").is_symlink())
             self.assertTrue((target / "manual.mp3").exists())
+            self.assertTrue((legacy / "backup-aaaaaaaaaaaa.mp3").exists())
 
 
 if __name__ == "__main__":

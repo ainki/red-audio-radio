@@ -9,6 +9,7 @@ import mimetypes
 from pathlib import Path, PureWindowsPath
 import random
 import re
+import secrets
 import tempfile
 import time
 from types import SimpleNamespace
@@ -207,6 +208,8 @@ class RedAudioRadio(commands.Cog):
         self._break_in_progress: set[int] = set()
         self._pre_break_volume: dict[int, int] = {}
         self._active_downloads: dict[int, int] = {}
+        self._normalizing_guilds: set[int] = set()
+        self._library_locks: dict[int, asyncio.Lock] = {}
         self._timer_tasks: dict[int, asyncio.Task] = {}
         self.config = Config.get_conf(self, identifier=2310625601, force_registration=True)
         self.config.register_guild(
@@ -376,18 +379,21 @@ class RedAudioRadio(commands.Cog):
         referenced = set()
         for settings in (await self.config.all_guilds()).values():
             for entry in settings.get("ad_urls", []) + settings.get("jingle_urls", []):
-                source = self._entry_url(entry)
-                parsed = urlparse(source)
-                if parsed.scheme == "file":
-                    source = unquote(parsed.path)
-                elif parsed.scheme:
-                    continue
-                path = Path(source).expanduser()
-                if path.is_absolute():
-                    referenced.add(path.resolve())
-                elif source:
-                    # Preserve matching names when a saved source is a relative local path.
-                    referenced.add(Path(path.name))
+                sources = [self._entry_url(entry)]
+                if isinstance(entry, dict) and entry.get("original_file"):
+                    sources.append(entry["original_file"])
+                for source in sources:
+                    parsed = urlparse(source)
+                    if parsed.scheme == "file":
+                        source = unquote(parsed.path)
+                    elif parsed.scheme:
+                        continue
+                    path = Path(source).expanduser()
+                    if path.is_absolute():
+                        referenced.add(path.resolve())
+                    elif source:
+                        # Preserve matching names when a saved source is a relative local path.
+                        referenced.add(Path(path.name))
         return referenced
 
     @staticmethod
@@ -528,6 +534,8 @@ class RedAudioRadio(commands.Cog):
 
                 directory = self._download_directory(guild)
                 target = directory / self._download_filename(response, final_url)
+                while target.exists():
+                    target = target.with_name(f"{target.stem.rsplit('-', 1)[0]}-{secrets.token_hex(6)}{target.suffix}")
                 temporary = target.with_name(f".{target.name}.part")
                 bytes_written = 0
                 try:
@@ -1397,7 +1405,8 @@ class RedAudioRadio(commands.Cog):
         guild_id = guild.id
         self._active_downloads[guild_id] = self._active_downloads.get(guild_id, 0) + 1
         try:
-            yield
+            async with self._library_locks.setdefault(guild_id, asyncio.Lock()):
+                yield
         finally:
             self._active_downloads[guild_id] -= 1
             if not self._active_downloads[guild_id]:
@@ -1407,27 +1416,36 @@ class RedAudioRadio(commands.Cog):
         source_url = source_url.strip()
         progress_message = await self._send_notice(ctx, f"Downloading {label.lower()} media...")
         downloaded_path = None
+        normalized_path = None
+        save_attempted = False
         try:
             downloaded_path, metadata = await self._download_media(ctx.guild, source_url)
-            track = await self._resolve_track(ctx.guild, str(downloaded_path))
+            if key == "ad_urls":
+                normalized_path = await self._normalize_ad_file(ctx.guild, downloaded_path)
+            stored_path = normalized_path or downloaded_path
+            track = await self._resolve_track(ctx.guild, str(stored_path))
 
             entries = await self.config.guild(ctx.guild).get_attr(key)()
-            entry = self._build_pool_entry(str(downloaded_path), track)
+            entry = self._build_pool_entry(str(stored_path), track)
             entry.update({"managed_file": True, "source_url": source_url})
+            if normalized_path:
+                entry["normalized_lufs"] = -16
+                entry["original_file"] = str(downloaded_path)
             for key_name in ("title", "author"):
                 if metadata.get(key_name):
                     entry[key_name] = metadata[key_name]
                     entry[f"source_{key_name}"] = metadata[key_name]
             entries.append(entry)
+            save_attempted = True
             await self.config.guild(ctx.guild).get_attr(key).set(entries)
         except (aiohttp.ClientError, OSError, ValueError) as exc:
-            if downloaded_path is not None:
-                downloaded_path.unlink(missing_ok=True)
+            if normalized_path is not None and not save_attempted:
+                normalized_path.unlink(missing_ok=True)
             await self._finish_notice(ctx, progress_message, f"Could not download {label.lower()}: {exc}")
             return
         except Exception:
-            if downloaded_path is not None:
-                downloaded_path.unlink(missing_ok=True)
+            if normalized_path is not None and not save_attempted:
+                normalized_path.unlink(missing_ok=True)
             log.exception("Unexpected error while downloading %s for guild %s", label.lower(), ctx.guild.id)
             await self._finish_notice(ctx, progress_message, f"Could not download {label.lower()} due to an unexpected error.")
             return
@@ -1435,6 +1453,82 @@ class RedAudioRadio(commands.Cog):
         resolution_note = "\nPlayback could not be verified; the cog will try again when selecting tracks." if track is None else ""
         await self._finish_notice(ctx, progress_message,
                                   f"Added {label.lower()} #{len(entries)}: {self._entry_title(entries[-1])}{resolution_note}")
+
+    async def _normalize_ad_file(self, guild: discord.Guild, source: Path) -> Path:
+        directory = self._download_directory(guild)
+        with tempfile.NamedTemporaryFile(dir=directory, prefix="media-", suffix=".mp3", delete=False) as output:
+            target = Path(output.name)
+        process = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source),
+                "-map", "0:a:0", "-map_metadata", "0", "-vn", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-ar", "44100", "-b:a", "192k", "-y", str(target),
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                _, stderr = await asyncio.wait_for(process.communicate(), timeout=300)
+            except BaseException:
+                if process.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                    await process.communicate()
+                raise
+            if process.returncode:
+                log.warning("FFmpeg failed to normalize downloaded ad: %s", stderr.decode(errors="replace")[-1000:])
+                raise ValueError("FFmpeg could not normalize this audio; check the bot logs.")
+            if not 0 < target.stat().st_size <= DOWNLOAD_MAX_BYTES:
+                raise ValueError("The normalized audio is empty or exceeds the 100 MB size limit.")
+            return target
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+
+    @adbreak.command(name="normalize")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_normalize(self, ctx: commands.Context):
+        """Normalize existing downloaded ads, keeping their original files."""
+        if ctx.guild.id in self._normalizing_guilds:
+            return await self._send_notice(ctx, "Ad normalization is already running for this server.")
+        self._normalizing_guilds.add(ctx.guild.id)
+        progress = None
+        try:
+            async with self._library_change(ctx.guild):
+                progress = await self._send_notice(ctx, "Normalizing downloaded ads. This may take a while...")
+                entries = await self.config.guild(ctx.guild).ad_urls()
+                updated = skipped = failed = 0
+                for entry in entries:
+                    if not isinstance(entry, dict) or not entry.get("managed_file") or entry.get("normalized_lufs") == -16:
+                        skipped += 1
+                        continue
+                    source = Path(self._normalize_track_source(self._entry_url(entry)))
+                    if not source.is_absolute() or not source.is_file():
+                        skipped += 1
+                        continue
+                    target = None
+                    save_attempted = False
+                    try:
+                        target = await self._normalize_ad_file(ctx.guild, source)
+                        current = await self.config.guild(ctx.guild).ad_urls()
+                        if entry not in current:
+                            target.unlink(missing_ok=True)
+                            skipped += 1
+                            continue
+                        replacement = {**entry, "url": str(target), "normalized_lufs": -16,
+                                       "original_file": str(source)}
+                        current[current.index(entry)] = replacement
+                        save_attempted = True
+                        await self.config.guild(ctx.guild).ad_urls.set(current)
+                        updated += 1
+                    except Exception:
+                        if target is not None and not save_attempted:
+                            target.unlink(missing_ok=True)
+                        log.exception("Could not normalize a downloaded ad for guild %s", ctx.guild.id)
+                        failed += 1
+                await self._finish_notice(ctx, progress, f"Normalization complete: {updated} updated, {skipped} skipped, {failed} failed. Original files were kept.")
+        finally:
+            self._normalizing_guilds.discard(ctx.guild.id)
 
     @adbreak_download.command(name="ad")
     @commands.guild_only()
@@ -1488,10 +1582,11 @@ class RedAudioRadio(commands.Cog):
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_refreshmeta(self, ctx: commands.Context):
         """Refresh saved titles and authors for all ads and jingles."""
-        ad_total, ad_updated, ad_failed = await self._refresh_pool_metadata(ctx.guild, "ad_urls")
-        jingle_total, jingle_updated, jingle_failed = await self._refresh_pool_metadata(
-            ctx.guild, "jingle_urls"
-        )
+        async with self._library_change(ctx.guild):
+            ad_total, ad_updated, ad_failed = await self._refresh_pool_metadata(ctx.guild, "ad_urls")
+            jingle_total, jingle_updated, jingle_failed = await self._refresh_pool_metadata(
+                ctx.guild, "jingle_urls"
+            )
 
         embed = await self._base_embed(
             ctx,
@@ -1523,11 +1618,12 @@ class RedAudioRadio(commands.Cog):
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_remove(self, ctx: commands.Context, index: int):
         """Remove an ad by its list number."""
-        ad_urls = await self.config.guild(ctx.guild).ad_urls()
-        if index < 1 or index > len(ad_urls):
-            return await self._send_notice(ctx, "That ad number does not exist.")
-        removed = ad_urls.pop(index - 1)
-        await self.config.guild(ctx.guild).ad_urls.set(ad_urls)
+        async with self._library_change(ctx.guild):
+            ad_urls = await self.config.guild(ctx.guild).ad_urls()
+            if index < 1 or index > len(ad_urls):
+                return await self._send_notice(ctx, "That ad number does not exist.")
+            removed = ad_urls.pop(index - 1)
+            await self.config.guild(ctx.guild).ad_urls.set(ad_urls)
         await self._send_notice(ctx, f"Removed ad #{index}: {self._entry_title(removed)}")
 
     @adbreak.command(name="removejingle")
@@ -1535,11 +1631,12 @@ class RedAudioRadio(commands.Cog):
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_removejingle(self, ctx: commands.Context, index: int):
         """Remove a jingle by its list number."""
-        jingle_urls = await self.config.guild(ctx.guild).jingle_urls()
-        if index < 1 or index > len(jingle_urls):
-            return await self._send_notice(ctx, "That jingle number does not exist.")
-        removed = jingle_urls.pop(index - 1)
-        await self.config.guild(ctx.guild).jingle_urls.set(jingle_urls)
+        async with self._library_change(ctx.guild):
+            jingle_urls = await self.config.guild(ctx.guild).jingle_urls()
+            if index < 1 or index > len(jingle_urls):
+                return await self._send_notice(ctx, "That jingle number does not exist.")
+            removed = jingle_urls.pop(index - 1)
+            await self.config.guild(ctx.guild).jingle_urls.set(jingle_urls)
         await self._send_notice(ctx, f"Removed jingle #{index}: {self._entry_title(removed)}")
 
     @adbreak.group(name="list", invoke_without_command=True)
