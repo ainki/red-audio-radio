@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import asyncio
 import hashlib
+import json
 import logging
 import math
 import mimetypes
@@ -1488,6 +1489,60 @@ class RedAudioRadio(commands.Cog):
         except BaseException:
             target.unlink(missing_ok=True)
             raise
+
+    async def _measure_loudness(self, source: Path) -> tuple[float, float]:
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-i", str(source),
+            "-map", "0:a:0", "-af", "loudnorm=I=-10:TP=-1.5:LRA=11:print_format=json",
+            "-f", "null", "-", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, stderr = await asyncio.wait_for(process.communicate(), timeout=300)
+        except BaseException:
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                await process.communicate()
+            raise
+        if process.returncode:
+            log.warning("FFmpeg loudness measurement failed: %s", stderr.decode(errors="replace")[-1000:])
+            raise ValueError("FFmpeg could not measure this file; check the bot logs.")
+        report = stderr.decode(errors="replace")
+        try:
+            data = json.loads(report[report.rindex("{"):report.rindex("}") + 1])
+            return float(data["input_i"]), float(data["input_tp"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError("FFmpeg did not return a readable loudness measurement.") from exc
+
+    @adbreak.command(name="loudness")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_loudness(self, ctx: commands.Context, index: int):
+        """Measure the saved local ad's loudness and true peak."""
+        entries = await self.config.guild(ctx.guild).ad_urls()
+        if index < 1 or index > len(entries):
+            return await self._send_notice(ctx, "That ad number does not exist.")
+        entry = entries[index - 1]
+        source = self._normalize_track_source(self._entry_url(entry))
+        path = Path(source).expanduser()
+        if not path.is_absolute():
+            return await self._send_notice(ctx, "This ad is not saved as a local file on Red's host, so its loudness cannot be measured here.")
+        if not path.is_file():
+            return await self._send_notice(ctx, "The ad file is not accessible on Red's host. Check the saved path and file permissions.")
+        progress = await self._send_notice(ctx, f"Measuring ad #{index}...")
+        try:
+            integrated, true_peak = await self._measure_loudness(path)
+        except FileNotFoundError:
+            return await self._finish_notice(ctx, progress, "FFmpeg was not found on Red's host. Install FFmpeg to measure loudness.")
+        except asyncio.TimeoutError:
+            return await self._finish_notice(ctx, progress, "Loudness measurement timed out after 5 minutes.")
+        except (OSError, ValueError) as exc:
+            return await self._finish_notice(ctx, progress, f"Could not measure ad #{index}: {exc}")
+        loudness = f"{integrated:.1f} LUFS" if math.isfinite(integrated) else "Not measurable (silent or too short)"
+        peak = f"{true_peak:.1f} dBTP" if math.isfinite(true_peak) else "Not measurable"
+        await self._finish_notice(ctx, progress,
+                                  f"Ad #{index}: {self._entry_title(entry)}\nIntegrated loudness: **{loudness}**\n"
+                                  f"True peak: **{peak}**\nMeasured from the saved file; playback volume is not included.")
 
     @adbreak.command(name="normalize")
     @commands.guild_only()
