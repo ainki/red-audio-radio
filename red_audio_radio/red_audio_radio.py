@@ -105,9 +105,10 @@ class AdbreakListView(discord.ui.View):
 
 
 class SearchResultsView(discord.ui.View):
-    def __init__(self, cog, ctx, pages):
+    def __init__(self, cog, ctx, pages, title="Ad break · Search"):
         super().__init__(timeout=180)
         self.cog, self.ctx, self.pages = cog, ctx, pages
+        self.title = title
         self.page = 0
         self.message = None
         self._sync_buttons()
@@ -131,7 +132,7 @@ class SearchResultsView(discord.ui.View):
 
     async def _show(self, interaction):
         self._sync_buttons()
-        embed = await self.cog._base_embed(self.ctx, "Ad break · Search", self.pages[self.page])
+        embed = await self.cog._base_embed(self.ctx, self.title, self.pages[self.page])
         embed.set_footer(text=f"{self.ctx.guild.name} | Page {self.page + 1}/{len(self.pages)} | Numbers may change if lists are edited")
         await interaction.response.edit_message(embed=embed, view=self)
 
@@ -210,6 +211,7 @@ class RedAudioRadio(commands.Cog):
         self._pre_break_volume: dict[int, int] = {}
         self._active_downloads: dict[int, int] = {}
         self._normalizing_guilds: set[int] = set()
+        self._health_checks: set[int] = set()
         self._library_locks: dict[int, asyncio.Lock] = {}
         self._timer_tasks: dict[int, asyncio.Task] = {}
         self.config = Config.get_conf(self, identifier=2310625601, force_registration=True)
@@ -1749,6 +1751,74 @@ class RedAudioRadio(commands.Cog):
         embed = await self._base_embed(ctx, "Ad break · Search", pages[0])
         embed.set_footer(text=f"{ctx.guild.name} | Page 1/{len(pages)} | Numbers may change if lists are edited")
         view.message = await self._safe_ctx_send(ctx, embed=embed, view=view)
+
+    async def _check_library_entry(self, guild: discord.Guild, entry, semaphore: asyncio.Semaphore):
+        diagnostics = {}
+        try:
+            async with semaphore:
+                track = await asyncio.wait_for(
+                    self._resolve_track(guild, self._entry_url(entry), diagnostics=diagnostics), timeout=20
+                )
+        except asyncio.TimeoutError:
+            return "Could not check: lookup timed out"
+        except Exception:
+            log.warning("Library health lookup failed for guild %s", guild.id, exc_info=True)
+            return "Could not check: lookup error; see bot logs"
+        if track is not None:
+            return None
+        if diagnostics.get("local_file") == "not found or inaccessible":
+            return "File unavailable on Red's host; Lavalink could not load it"
+        if diagnostics.get("error"):
+            return "Lavalink reported a load failure"
+        return "Lavalink returned no playable track"
+
+    @adbreak.command(name="health")
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_health(self, ctx: commands.Context):
+        """Check whether Audio can load saved ads and jingles."""
+        if ctx.guild.id in self._health_checks:
+            return await self._send_notice(ctx, "A library health check is already running for this server.")
+        try:
+            player = lavalink.get_player(ctx.guild.id)
+        except Exception:
+            player = None
+        if player is None or getattr(player, "channel", None) is None:
+            return await self._send_notice(ctx, "Connect Audio to a voice channel before checking the library.")
+        self._health_checks.add(ctx.guild.id)
+        try:
+            settings = await self.config.guild(ctx.guild).all()
+            items = [(label, index, entry) for key, label in (("ad_urls", "Ad"), ("jingle_urls", "Jingle"))
+                     for index, entry in enumerate(settings[key], start=1)]
+            if not items:
+                return await self._send_notice(ctx, "There are no ads or jingles to check.")
+            progress = await self._send_notice(ctx, f"Checking {len(items)} ads and jingles. This may take a while...")
+            semaphore = asyncio.Semaphore(3)
+            reasons = await asyncio.gather(*(self._check_library_entry(ctx.guild, entry, semaphore)
+                                             for _, _, entry in items))
+            problems = [(label, index, entry, reason) for (label, index, entry), reason in zip(items, reasons) if reason]
+            header = (f"Checked **{len(items)}** entries · **{len(problems)}** could not be loaded or checked.\n"
+                      "A successful lookup does not guarantee playback. Numbers may change if the lists are edited.")
+            lines = [f"**{label}** · {self._format_pool_line(index, entry, 100)}\n{reason}"
+                     for label, index, entry, reason in problems]
+            pages = [header + "\n\n" + "\n\n".join(lines[start:start + 10])
+                     for start in range(0, len(lines), 10)] or [header]
+            view = SearchResultsView(self, ctx, pages, title="Ad break · Library health") if len(pages) > 1 else None
+            embed = await self._base_embed(ctx, "Ad break · Library health", pages[0])
+            embed.set_footer(text=f"{ctx.guild.name} | Page 1/{len(pages)} | Numbers may change if lists are edited")
+            if progress is not None:
+                try:
+                    await progress.edit(embed=embed, view=view)
+                    if view is not None:
+                        view.message = progress
+                    return
+                except (discord.HTTPException, aiohttp.ClientError, OSError):
+                    pass
+            message = await self._safe_ctx_send(ctx, embed=embed, view=view)
+            if view is not None:
+                view.message = message
+        finally:
+            self._health_checks.discard(ctx.guild.id)
 
     @adbreak.command(name="cleanup")
     @commands.guild_only()

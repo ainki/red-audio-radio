@@ -59,3 +59,4 @@ Helpful inspection commands:
 3. `[p]adbreak preview` shows a sample break selection.
 4. `[p]adbreak preview ad <number>` and `[p]adbreak preview jingle <number>` play the selected track if Audio is idle, or queue it next without interrupting the current track. Audio must already be connected to a voice channel. Previews do not count as ad breaks or change recent-ad history.
 5. `[p]adbreak loudness <number>` measures the saved local ad's integrated LUFS and true peak with FFmpeg. This measures the file before playback volume is applied; remote URLs and files unavailable on Red's host cannot be measured.
+6. `[p]adbreak health` checks ads and jingles through Audio/Lavalink and reports list numbers that could not be loaded or checked. Audio must be connected to a voice channel. A successful lookup does not guarantee the track will play; results use list numbers from when the check started.
