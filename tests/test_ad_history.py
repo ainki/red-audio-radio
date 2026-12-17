@@ -15,7 +15,7 @@ def load_methods():
             arg.annotation = None
         method.returns = None
     cls = ast.ClassDef(name="Cog", bases=[], keywords=[], body=methods, decorator_list=[])
-    namespace = {"RECENT_AD_LIMIT": 10}
+    namespace = {"RECENT_AD_LIMIT": 10, "random": __import__("random")}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), str(source), "exec"), namespace)
     return namespace["Cog"]
 
@@ -26,6 +26,7 @@ class Config:
         self.recent = recent
         self.recent_ads = self
 
+    async def all(self): return {}
     def guild(self, guild): return self
     def get_attr(self, key):
         async def get(): return list(self.entries)

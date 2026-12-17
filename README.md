@@ -66,3 +66,5 @@ Helpful inspection commands:
 Ads and jingles share named banks. Existing entries, new additions, and downloads belong to `default` unless moved. Use `[p]adbreak bank` to list banks and their status, `[p]adbreak bank create <name>` to create an active bank, and `[p]adbreak bank activate <name>` or `[p]adbreak bank deactivate <name>` to control playback. Multiple banks can be active at once.
 
 Use `[p]adbreak bank show <name>` to see its entries and library numbers, then `[p]adbreak bank move <ad|jingle> <number> <name>` to assign an entry. Add or download first, then move it if it belongs in another bank. `[p]adbreak bank delete <name>` displays the confirmation command; confirming moves its entries to default. The default bank cannot be deleted.
+
+Set relative bank selection weights with `[p]adbreak bank weight <name> <1-100>`. The default weight is 1; a bank weighted 2 is chosen twice as often as one weighted 1 when both have eligible entries. Ads and jingles are balanced separately among banks containing that type. Recent ads are preferred less often within each bank; unavailable or duplicate tracks can affect actual shares.

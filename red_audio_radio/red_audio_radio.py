@@ -219,6 +219,7 @@ class RedAudioRadio(commands.Cog):
             enabled=False,
             ad_urls=[],
             banks={"default": True},
+            bank_weights={},
             recent_ads=[],
             jingle_urls=[],
             ad_cursor=0,
@@ -727,13 +728,25 @@ class RedAudioRadio(commands.Cog):
         return await self.config.guild(guild).get_attr(self._cursor_key_for_pool(key))()
 
     async def _selection_entries(self, guild: discord.Guild, key: str, entries: list) -> list:
-        entries = self._shuffled_entries(entries)
+        settings = await self.config.guild(guild).all()
+        weights = settings.get("bank_weights", {})
+        groups = {}
+        for entry in self._shuffled_entries(entries):
+            name = entry.get("bank", "default") if isinstance(entry, dict) else "default"
+            groups.setdefault(name, []).append(entry)
         if key == "ad_urls":
             recent = await self.config.guild(guild).recent_ads()
-            # Unseen ads first, then the least recently played; preserve randomness for ties.
             positions = {url: index for index, url in enumerate(recent)}
-            entries.sort(key=lambda entry: positions.get(self._entry_url(entry), -1))
-        return entries
+            for group in groups.values():
+                group.sort(key=lambda entry: positions.get(self._entry_url(entry), -1))
+        ordered = []
+        while groups:
+            names = list(groups)
+            name = random.choices(names, weights=[weights.get(name, 1) for name in names], k=1)[0]
+            ordered.append(groups[name].pop(0))
+            if not groups[name]:
+                del groups[name]
+        return ordered
 
     async def _collect_pool_tracks(
         self,
@@ -1719,7 +1732,7 @@ class RedAudioRadio(commands.Cog):
         lines = []
         for name, active in sorted(banks.items()):
             counts = [sum(1 for entry in settings[key] if (entry.get("bank", "default") if isinstance(entry, dict) else "default") == name) for key in ("ad_urls", "jingle_urls")]
-            lines.append(f"{name}: {'active' if active else 'inactive'} ({counts[0]} ads, {counts[1]} jingles)")
+            lines.append(f"{name}: {'active' if active else 'inactive'}, weight {settings.get('bank_weights', {}).get(name, 1)} ({counts[0]} ads, {counts[1]} jingles)")
         await self._send_notice(ctx, "\n".join(lines))
 
     @adbreak_bank.command(name="create")
@@ -1755,6 +1768,21 @@ class RedAudioRadio(commands.Cog):
             banks[name] = active
             await self.config.guild(ctx.guild).banks.set(banks)
         await self._send_notice(ctx, f"Bank {name} is {'active' if active else 'inactive'}.")
+
+    @adbreak_bank.command(name="weight")
+    async def adbreak_bank_weight(self, ctx: commands.Context, name: str, weight: int):
+        """Set a bank's relative selection weight (1–100)."""
+        name = name.lower()
+        if not 1 <= weight <= 100:
+            return await self._send_notice(ctx, "Weight must be between 1 and 100.")
+        async with self._library_change(ctx.guild):
+            config = self.config.guild(ctx.guild)
+            if name not in await config.banks():
+                return await self._send_notice(ctx, "That bank does not exist.")
+            weights = await config.bank_weights()
+            weights[name] = weight
+            await config.bank_weights.set(weights)
+        await self._send_notice(ctx, f"Bank {name} weight is {weight}.")
 
     @adbreak_bank.command(name="move")
     async def adbreak_bank_move(self, ctx: commands.Context, kind: str, index: int, name: str):
@@ -1811,6 +1839,9 @@ class RedAudioRadio(commands.Cog):
                 await config.get_attr(key).set(entries)
             del banks[name]
             await config.banks.set(banks)
+            weights = await config.bank_weights()
+            weights.pop(name, None)
+            await config.bank_weights.set(weights)
         await self._send_notice(ctx, f"Deleted {name}; its entries are now in default.")
 
     @adbreak.group(name="list", invoke_without_command=True)
