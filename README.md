@@ -60,3 +60,9 @@ Helpful inspection commands:
 4. `[p]adbreak preview ad <number>` and `[p]adbreak preview jingle <number>` play the selected track if Audio is idle, or queue it next without interrupting the current track. Audio must already be connected to a voice channel. Previews do not count as ad breaks or change recent-ad history.
 5. `[p]adbreak loudness <number>` measures the saved local ad's integrated LUFS and true peak with FFmpeg. This measures the file before playback volume is applied; remote URLs and files unavailable on Red's host cannot be measured.
 6. `[p]adbreak health` checks ads and jingles through Audio/Lavalink and reports list numbers that could not be loaded or checked. Audio must be connected to a voice channel. A successful lookup does not guarantee the track will play; results use list numbers from when the check started.
+
+## Banks
+
+Ads and jingles share named banks. Existing entries, new additions, and downloads belong to `default` unless moved. Use `[p]adbreak bank` to list banks and their status, `[p]adbreak bank create <name>` to create an active bank, and `[p]adbreak bank activate <name>` or `[p]adbreak bank deactivate <name>` to control playback. Multiple banks can be active at once.
+
+Use `[p]adbreak bank show <name>` to see its entries and library numbers, then `[p]adbreak bank move <ad|jingle> <number> <name>` to assign an entry. Add or download first, then move it if it belongs in another bank. `[p]adbreak bank delete <name>` displays the confirmation command; confirming moves its entries to default. The default bank cannot be deleted.

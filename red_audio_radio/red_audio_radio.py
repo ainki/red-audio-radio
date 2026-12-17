@@ -218,6 +218,7 @@ class RedAudioRadio(commands.Cog):
         self.config.register_guild(
             enabled=False,
             ad_urls=[],
+            banks={"default": True},
             recent_ads=[],
             jingle_urls=[],
             ad_cursor=0,
@@ -712,8 +713,15 @@ class RedAudioRadio(commands.Cog):
     def _cursor_key_for_pool(self, key: str) -> str:
         return "ad_cursor" if key == "ad_urls" else "jingle_cursor"
 
-    async def _pool_urls(self, guild: discord.Guild, key: str) -> list[str]:
-        return await self.config.guild(guild).get_attr(key)()
+    @staticmethod
+    def _active_entries(settings: dict, key: str) -> list:
+        banks = settings.get("banks", {"default": True})
+        return [entry for entry in settings[key]
+                if banks.get(entry.get("bank", "default") if isinstance(entry, dict) else "default", False)]
+
+    async def _pool_urls(self, guild: discord.Guild, key: str) -> list:
+        settings = await self.config.guild(guild).all()
+        return self._active_entries(settings, key)
 
     async def _pool_cursor(self, guild: discord.Guild, key: str) -> int:
         return await self.config.guild(guild).get_attr(self._cursor_key_for_pool(key))()
@@ -736,7 +744,7 @@ class RedAudioRadio(commands.Cog):
         player: lavalink.Player,
         is_jingle: bool,
     ) -> list:
-        entries = await self.config.guild(guild).get_attr(key)()
+        entries = await self._pool_urls(guild, key)
         if not entries or desired_count <= 0:
             return []
 
@@ -829,11 +837,11 @@ class RedAudioRadio(commands.Cog):
 
     async def _preview_break(self, guild: discord.Guild) -> dict:
         settings = await self.config.guild(guild).all()
-        ad_count = min(len(settings["ad_urls"]), self._pick_target_ads(settings))
+        ad_count = min(len(self._active_entries(settings, "ad_urls")), self._pick_target_ads(settings))
         seen_posters = set()
         tracks = []
         break_jingles_enabled = (
-            settings["break_jingles_enabled"] and bool(settings["jingle_urls"]) and ad_count > 0
+            settings["break_jingles_enabled"] and bool(self._active_entries(settings, "jingle_urls")) and ad_count > 0
         )
 
         if break_jingles_enabled:
@@ -853,7 +861,7 @@ class RedAudioRadio(commands.Cog):
                 track["slot"] = "End Jingle"
             tracks.extend(closing_jingle_tracks)
 
-        standalone_jingle = bool(settings["jingle_urls"]) and random.randint(1, 100) <= settings["jingle_chance"]
+        standalone_jingle = bool(self._active_entries(settings, "jingle_urls")) and random.randint(1, 100) <= settings["jingle_chance"]
         standalone_tracks = []
         if standalone_jingle:
             standalone_tracks, _ = await self._preview_pool_tracks(guild, "jingle_urls", 1, set())
@@ -953,7 +961,7 @@ class RedAudioRadio(commands.Cog):
     async def _maybe_collect_standalone_jingle(
         self, guild: discord.Guild, settings: dict, player: lavalink.Player
     ) -> list:
-        if not settings["jingle_urls"]:
+        if not self._active_entries(settings, "jingle_urls"):
             return []
         if random.randint(1, 100) > settings["jingle_chance"]:
             return []
@@ -1267,11 +1275,11 @@ class RedAudioRadio(commands.Cog):
             return await self._send_notice(ctx, "I am not connected to a voice channel.")
 
         settings = await self.config.guild(ctx.guild).all()
-        ad_count = min(len(settings["ad_urls"]), self._pick_target_ads(settings))
+        ad_count = min(len(self._active_entries(settings, "ad_urls")), self._pick_target_ads(settings))
         if ad_count <= 0:
             return await self._send_notice(ctx, "No playable ads are configured for an ad break.")
 
-        break_jingles_enabled = settings["break_jingles_enabled"] and bool(settings["jingle_urls"])
+        break_jingles_enabled = settings["break_jingles_enabled"] and bool(self._active_entries(settings, "jingle_urls"))
         queued_tracks = []
         seen_posters = set()
 
@@ -1701,6 +1709,110 @@ class RedAudioRadio(commands.Cog):
             await self.config.guild(ctx.guild).jingle_urls.set(jingle_urls)
         await self._send_notice(ctx, f"Removed jingle #{index}: {self._entry_title(removed)}")
 
+    @adbreak.group(name="bank", invoke_without_command=True)
+    @commands.guild_only()
+    @commands.mod_or_permissions(manage_guild=True)
+    async def adbreak_bank(self, ctx: commands.Context):
+        """Manage banks shared by ads and jingles."""
+        settings = await self.config.guild(ctx.guild).all()
+        banks = settings.get("banks", {"default": True})
+        lines = []
+        for name, active in sorted(banks.items()):
+            counts = [sum(1 for entry in settings[key] if (entry.get("bank", "default") if isinstance(entry, dict) else "default") == name) for key in ("ad_urls", "jingle_urls")]
+            lines.append(f"{name}: {'active' if active else 'inactive'} ({counts[0]} ads, {counts[1]} jingles)")
+        await self._send_notice(ctx, "\n".join(lines))
+
+    @adbreak_bank.command(name="create")
+    async def adbreak_bank_create(self, ctx: commands.Context, name: str):
+        """Create an active bank; names use letters, numbers, underscores or hyphens."""
+        name = name.lower()
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", name):
+            return await self._send_notice(ctx, "Use 1–32 letters, numbers, underscores or hyphens.")
+        async with self._library_change(ctx.guild):
+            banks = await self.config.guild(ctx.guild).banks()
+            if name in banks:
+                return await self._send_notice(ctx, "That bank already exists.")
+            banks[name] = True
+            await self.config.guild(ctx.guild).banks.set(banks)
+        await self._send_notice(ctx, f"Created active bank {name}.")
+
+    @adbreak_bank.command(name="activate")
+    async def adbreak_bank_activate(self, ctx: commands.Context, name: str):
+        """Activate a bank."""
+        await self._set_bank_active(ctx, name, True)
+
+    @adbreak_bank.command(name="deactivate")
+    async def adbreak_bank_deactivate(self, ctx: commands.Context, name: str):
+        """Deactivate a bank."""
+        await self._set_bank_active(ctx, name, False)
+
+    async def _set_bank_active(self, ctx, name, active):
+        name = name.lower()
+        async with self._library_change(ctx.guild):
+            banks = await self.config.guild(ctx.guild).banks()
+            if name not in banks:
+                return await self._send_notice(ctx, "That bank does not exist.")
+            banks[name] = active
+            await self.config.guild(ctx.guild).banks.set(banks)
+        await self._send_notice(ctx, f"Bank {name} is {'active' if active else 'inactive'}.")
+
+    @adbreak_bank.command(name="move")
+    async def adbreak_bank_move(self, ctx: commands.Context, kind: str, index: int, name: str):
+        """Move an ad or jingle, identified by its library list number, to a bank."""
+        key = {"ad": "ad_urls", "jingle": "jingle_urls"}.get(kind.lower())
+        name = name.lower()
+        if not key:
+            return await self._send_notice(ctx, "Choose ad or jingle.")
+        async with self._library_change(ctx.guild):
+            config = self.config.guild(ctx.guild)
+            if name not in await config.banks():
+                return await self._send_notice(ctx, "That bank does not exist.")
+            entries = await config.get_attr(key)()
+            if index < 1 or index > len(entries):
+                return await self._send_notice(ctx, "That list number does not exist.")
+            entry = entries[index - 1]
+            entry = dict(entry) if isinstance(entry, dict) else {"url": entry}
+            entry["bank"] = name
+            entries[index - 1] = entry
+            await config.get_attr(key).set(entries)
+        await self._send_notice(ctx, f"Moved {kind} #{index} to {name}.")
+
+    @adbreak_bank.command(name="show")
+    async def adbreak_bank_show(self, ctx: commands.Context, name: str):
+        """Show library numbers belonging to a bank."""
+        name = name.lower()
+        settings = await self.config.guild(ctx.guild).all()
+        if name not in settings.get("banks", {"default": True}):
+            return await self._send_notice(ctx, "That bank does not exist.")
+        lines = [f"{label} #{index}: {self._entry_title(entry)}" for key, label in (("ad_urls", "Ad"), ("jingle_urls", "Jingle")) for index, entry in enumerate(settings[key], 1) if (entry.get("bank", "default") if isinstance(entry, dict) else "default") == name]
+        if not lines:
+            return await self._send_notice(ctx, f"Bank {name} is empty.")
+        for start in range(0, len(lines), 10):
+            await self._send_notice(ctx, "\n".join(line[:160] for line in lines[start:start + 10]))
+
+    @adbreak_bank.command(name="delete")
+    async def adbreak_bank_delete(self, ctx: commands.Context, name: str, confirmation: str = ""):
+        """Delete a bank after typing confirm; its entries return to default."""
+        name = name.lower()
+        if name == "default":
+            return await self._send_notice(ctx, "The default bank cannot be deleted.")
+        if confirmation.lower() != "confirm":
+            return await self._send_notice(ctx, f"To delete {name} and move its entries to default, run `{ctx.clean_prefix}adbreak bank delete {name} confirm`.")
+        async with self._library_change(ctx.guild):
+            config = self.config.guild(ctx.guild)
+            banks = await config.banks()
+            if name not in banks:
+                return await self._send_notice(ctx, "That bank does not exist.")
+            for key in ("ad_urls", "jingle_urls"):
+                entries = await config.get_attr(key)()
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("bank") == name:
+                        entry.pop("bank")
+                await config.get_attr(key).set(entries)
+            del banks[name]
+            await config.banks.set(banks)
+        await self._send_notice(ctx, f"Deleted {name}; its entries are now in default.")
+
     @adbreak.group(name="list", invoke_without_command=True)
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
@@ -1962,11 +2074,11 @@ class RedAudioRadio(commands.Cog):
             return False
         self._break_in_progress.add(guild.id)
         try:
-            ad_count = min(len(settings["ad_urls"]), self._pick_target_ads(settings))
+            ad_count = min(len(self._active_entries(settings, "ad_urls")), self._pick_target_ads(settings))
             if ad_count <= 0:
                 return False
 
-            break_jingles_enabled = settings["break_jingles_enabled"] and bool(settings["jingle_urls"])
+            break_jingles_enabled = settings["break_jingles_enabled"] and bool(self._active_entries(settings, "jingle_urls"))
 
             queued_tracks = []
             seen_posters = set()

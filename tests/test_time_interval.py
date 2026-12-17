@@ -68,7 +68,7 @@ class TimeIntervalTest(unittest.IsolatedAsyncioTestCase):
         player.play = play
         async def collect(*args): return [ad]
         cog = SimpleNamespace(config=Config(settings), _pending_break_tracks={}, _break_in_progress=set(),
-                              _pick_target_ads=lambda _: 1, _pick_break_interval=lambda *_: 3,
+                              _active_entries=lambda settings, key: settings[key], _pick_target_ads=lambda _: 1, _pick_break_interval=lambda *_: 3,
                               _collect_pool_tracks=collect)
         cog._enqueue_injected_tracks = lambda guild, player, tracks, is_break=False: load_method(
             "_enqueue_injected_tracks", player)(cog, guild, player, tracks, is_break)
@@ -102,7 +102,7 @@ class TimeIntervalTest(unittest.IsolatedAsyncioTestCase):
             return [SimpleNamespace(extras={})]
         async def enqueue(*args, **kwargs): self.fail("Disabled breaks must not be queued")
         cog = SimpleNamespace(config=Config(settings), _pending_break_tracks={}, _break_in_progress=set(),
-                              _pick_target_ads=lambda _: 1, _pick_break_interval=lambda *_: 3,
+                              _active_entries=lambda settings, key: settings[key], _pick_target_ads=lambda _: 1, _pick_break_interval=lambda *_: 3,
                               _collect_pool_tracks=collect, _enqueue_injected_tracks=enqueue)
         result = await load_method("_queue_automatic_break", player)(
             cog, SimpleNamespace(id=1), player, dict(settings), timed=True)
@@ -144,7 +144,7 @@ class TimeIntervalTest(unittest.IsolatedAsyncioTestCase):
                     queued.extend(tracks)
             async def standalone(*args): return []
             cog = SimpleNamespace(config=Config(settings), _pending_break_tracks={}, _break_in_progress=set(),
-                                  _audio_autoplay_enabled=autoplay, _pick_target_ads=lambda _: 1,
+                                  _audio_autoplay_enabled=autoplay, _active_entries=lambda settings, key: settings[key], _pick_target_ads=lambda _: 1,
                                   _collect_pool_tracks=collect, _enqueue_injected_tracks=enqueue,
                                   _pick_break_interval=lambda *_: 3, _maybe_collect_standalone_jingle=standalone)
             async def queue_break(guild, player, current_settings):
