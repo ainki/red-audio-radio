@@ -33,7 +33,7 @@ Behavior notes:
    Ads not among the last 10 played are preferred; older ads are reused when needed. This history is per server and survives restarts. Jingles are unaffected.
 3. `adbreak jinglechance 25` means there is a 25% chance to play a random standalone jingle between normal songs.
 4. `adbreak breakjingles true` makes ad breaks play a random jingle at the start and end of the break.
-5. `adbreak volume 120` sets the playback volume used during ad breaks, from 1 to 150, and restores the previous volume when the break ends.
+5. `adbreak volume 120` sets the playback volume used during ad breaks, from 1 to 150, and restores the previous volume when the break ends. Use `adbreak volume off` to disable the override and leave the player's volume unchanged.
 6. `adbreak list` shows the ad pool only.
 7. `adbreak list jingles` shows the jingle pool only.
 8. Download commands accept direct HTTP(S) media URLs and supported media pages, including YouTube, using yt-dlp. Only a single item is downloaded from a playlist URL. Some sites may require additional authentication or external tools supported by yt-dlp.

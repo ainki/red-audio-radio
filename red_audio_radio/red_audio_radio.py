@@ -882,15 +882,8 @@ class RedAudioRadio(commands.Cog):
 
         if is_break:
             tracks[-1].extras["red_audio_radio_break_end"] = True
-
-        if is_break and len(tracks) > 1:
-            has_boundary_jingles = (
-                tracks[0].extras.get("red_audio_radio_jingle")
-                and tracks[-1].extras.get("red_audio_radio_jingle")
-            )
-            if has_boundary_jingles:
-                tracks[0].extras["red_audio_radio_volume_start"] = True
-                tracks[-1].extras["red_audio_radio_volume_end"] = True
+            tracks[0].extras["red_audio_radio_volume_start"] = True
+            tracks[-1].extras["red_audio_radio_volume_end"] = True
 
         pending_tracks = self._pending_break_tracks.setdefault(guild.id, set())
         for break_track in reversed(tracks):
@@ -1009,7 +1002,7 @@ class RedAudioRadio(commands.Cog):
         if current_volume is None:
             return
 
-        self._pre_break_volume[guild.id] = current_volume
+        self._pre_break_volume.setdefault(guild.id, current_volume)
         if current_volume == adbreak_volume:
             return
 
@@ -1017,14 +1010,18 @@ class RedAudioRadio(commands.Cog):
             await player.set_volume(adbreak_volume)
 
     async def _restore_break_volume(self, guild: discord.Guild) -> None:
-        previous_volume = self._pre_break_volume.pop(guild.id, None)
+        previous_volume = self._pre_break_volume.get(guild.id)
         if previous_volume is None:
             return
 
-        with contextlib.suppress(Exception):
+        try:
             player = lavalink.get_player(guild.id)
             if getattr(player, "volume", None) != previous_volume:
                 await player.set_volume(previous_volume)
+        except Exception:
+            log.warning("Could not restore pre-break volume for guild %s", guild.id, exc_info=True)
+            return
+        self._pre_break_volume.pop(guild.id, None)
 
     async def _resolve_track(self, guild: discord.Guild, track_url: str, diagnostics: dict | None = None):
         track_url = self._normalize_track_source(track_url)
@@ -1382,10 +1379,18 @@ class RedAudioRadio(commands.Cog):
     @adbreak.command(name="volume")
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
-    async def adbreak_volume(self, ctx: commands.Context, volume: int):
-        """Set the playback volume used during ad breaks."""
+    async def adbreak_volume(self, ctx: commands.Context, volume: str):
+        """Set the ad break volume (1–150), or use off to leave volume unchanged."""
+        if volume.casefold() == "off":
+            await self.config.guild(ctx.guild).adbreak_volume.set(None)
+            await self._restore_break_volume(ctx.guild)
+            return await self._send_notice(ctx, "Ad break volume override disabled. Playback volume will be left unchanged.")
+        try:
+            volume = int(volume)
+        except ValueError:
+            return await self._send_notice(ctx, "Use a volume from 1 to 150, or `off` to leave it unchanged.")
         if volume < 1 or volume > 150:
-            return await self._send_notice(ctx, "Ad break volume must be between 1 and 150.")
+            return await self._send_notice(ctx, "Use a volume from 1 to 150, or `off` to leave it unchanged.")
         await self.config.guild(ctx.guild).adbreak_volume.set(volume)
         await self._send_notice(ctx, f"Ad break volume set to {volume}.")
 
@@ -1743,6 +1748,8 @@ class RedAudioRadio(commands.Cog):
             return
 
         extras = getattr(track, "extras", {}) or {}
+        if not extras.get("red_audio_radio_ad") and not extras.get("red_audio_radio_jingle"):
+            await self._restore_break_volume(guild)
         if extras.get("red_audio_radio_ad") and not extras.get("red_audio_radio_jingle") and not extras.get("red_audio_radio_preview"):
             source = extras.get("red_audio_radio_source")
             if source:
