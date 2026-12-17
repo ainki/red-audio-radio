@@ -50,7 +50,7 @@ Library maintenance commands:
 4. `[p]adbreak resetcounter`
 5. `[p]adbreak search <text>` searches ads and jingles by title, author, or source. Results show the corresponding list numbers.
 6. `[p]adbreak cleanup` previews up to 10 files with cog-generated names that are not referenced in any ad break library, from this server's current and legacy download folders. Confirm to delete only the files shown; repeat to review additional files. Check whether files are used elsewhere in Audio before deleting them. Changed files, symlinks, and hidden files are skipped. Wait for library additions and downloads to finish first.
-7. `[p]adbreak normalize` normalizes existing downloaded ads to approximately −14 LUFS in new MP3 copies and keeps the originals. Unavailable files and entries already normalized to −14 LUFS are skipped; jingles and manually added tracks are not changed. Ads previously normalized to a different target are processed again from their original files. Future downloaded ads are normalized automatically. FFmpeg must be installed on the bot host.
+7. `[p]adbreak normalize` normalizes existing downloaded ads to approximately −10 LUFS in new MP3 copies and keeps the originals. Unavailable files and entries already normalized to −10 LUFS are skipped; jingles and manually added tracks are not changed. Ads previously normalized to a different target are processed again from their original files. Future downloaded ads are normalized automatically. FFmpeg must be installed on the bot host.
 
 Helpful inspection commands:
 

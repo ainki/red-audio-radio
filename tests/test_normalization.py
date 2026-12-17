@@ -39,7 +39,7 @@ class NormalizationTest(unittest.IsolatedAsyncioTestCase):
             original.write_bytes(b"original")
             previous = Path(directory) / "previous.mp3"
             previous.write_bytes(b"old normalized audio")
-            saved = [{"url": str(previous), "original_file": str(original), "normalized_lufs": -16,
+            saved = [{"url": str(previous), "original_file": str(original), "normalized_lufs": -14,
                       "title": "Ad title", "source_url": "https://example.com", "managed_file": True},
                      {"url": str(original), "title": "Manual entry"}]
             class Value:
@@ -63,7 +63,7 @@ class NormalizationTest(unittest.IsolatedAsyncioTestCase):
             await namespace["adbreak_normalize"](cog, SimpleNamespace(guild=SimpleNamespace(id=1)))
             self.assertEqual(saved[0]["title"], "Ad title")
             self.assertEqual(saved[0]["original_file"], str(original))
-            self.assertEqual(saved[0]["normalized_lufs"], -14)
+            self.assertEqual(saved[0]["normalized_lufs"], -10)
             self.assertEqual(saved[1]["title"], "Manual entry")
             self.assertEqual(original.read_bytes(), b"original")
             self.assertIn("1 updated, 1 skipped", result[0])
@@ -90,12 +90,12 @@ class NormalizationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tags["title"], "Test title")
             self.assertEqual(tags["artist"], "Test channel")
             measure = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-hide_banner", "-i", str(target), "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json",
+                "ffmpeg", "-hide_banner", "-i", str(target), "-af", "loudnorm=I=-10:TP=-1.5:LRA=11:print_format=json",
                 "-f", "null", "-", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
             _, stderr = await measure.communicate()
             report = stderr.decode()
             loudness = float(json.loads(report[report.rfind("{"):report.rfind("}") + 1])["input_i"])
-            self.assertAlmostEqual(loudness, -14, delta=1.5)
+            self.assertAlmostEqual(loudness, -10, delta=1.5)
 
     async def test_invalid_audio_leaves_source_and_no_output(self):
         with tempfile.TemporaryDirectory() as directory:
