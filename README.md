@@ -50,7 +50,7 @@ Library maintenance commands:
 4. `[p]adbreak resetcounter`
 5. `[p]adbreak search <text>` searches ads and jingles by title, author, or source. Results show the corresponding list numbers.
 6. `[p]adbreak cleanup` previews up to 10 files with cog-generated names that are not referenced in any ad break library, from this server's current and legacy download folders. Confirm to delete only the files shown; repeat to review additional files. Check whether files are used elsewhere in Audio before deleting them. Changed files, symlinks, and hidden files are skipped. Wait for library additions and downloads to finish first.
-7. `[p]adbreak normalize` normalizes existing downloaded ads to approximately −10 LUFS in new MP3 copies and keeps the originals. Unavailable files and entries already normalized to −10 LUFS are skipped; jingles and manually added tracks are not changed. Ads previously normalized to a different target are processed again from their original files. Future downloaded ads are normalized automatically. FFmpeg must be installed on the bot host.
+7. `[p]adbreak normalize` normalizes existing local ads to approximately −10 LUFS in new MP3 copies and keeps the originals. Unavailable files and entries already normalized to −10 LUFS are skipped; jingles and non-local tracks are not changed. Ads previously normalized to a different target are processed again from their original files. Future downloaded ads are normalized automatically. FFmpeg must be installed on the bot host.
 
 Helpful inspection commands:
 
@@ -68,3 +68,5 @@ Ads and jingles share named banks. Existing entries, new additions, and download
 Use `[p]adbreak bank show <name>` to see its entries and library numbers, then `[p]adbreak bank move <ad|jingle> <number> <name>` to assign an entry. Add or download first, then move it if it belongs in another bank. `[p]adbreak bank delete <name>` displays the confirmation command; confirming moves its entries to default. The default bank cannot be deleted.
 
 Set relative bank selection weights with `[p]adbreak bank weight <name> <1-100>`. The default weight is 1; a bank weighted 2 is chosen twice as often as one weighted 1 when both have eligible entries. Ads and jingles are balanced separately among banks containing that type. Recent ads are preferred less often within each bank; unavailable or duplicate tracks can affect actual shares.
+
+`[p]adbreak dad <path>` also accepts a local file on the bot host (an absolute path or a path under Audio’s localtracks folder), keeps the original, and creates a normalized ad copy. Direct HTTP(S) downloads are normalized as well. Use `[p]adbreak normalize` to process existing local ads. Playback verification requires Audio to be connected and Lavalink to be able to access the saved path.

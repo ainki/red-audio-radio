@@ -359,6 +359,18 @@ class RedAudioRadio(commands.Cog):
 
         return source
 
+    def _local_ad_path(self, source: str) -> Path | None:
+        source = self._normalize_track_source(source)
+        path = Path(source).expanduser()
+        if not path.is_absolute():
+            try:
+                root = self._localtracks_directory()
+            except ValueError:
+                return None
+            parts = path.parts
+            path = root.joinpath(*parts[1:]) if parts and parts[0] == "localtracks" else root / path
+        return path.resolve() if path.is_file() else None
+
     def _download_directory(self, guild: discord.Guild) -> Path:
         directory = self._localtracks_directory() / "red-audio-radio" / str(guild.id)
         directory.mkdir(parents=True, exist_ok=True)
@@ -1448,7 +1460,11 @@ class RedAudioRadio(commands.Cog):
         normalized_path = None
         save_attempted = False
         try:
-            downloaded_path, metadata = await self._download_media(ctx.guild, source_url)
+            local_source = self._local_ad_path(source_url) if key == "ad_urls" else None
+            if local_source:
+                downloaded_path, metadata = local_source, {"title": local_source.stem}
+            else:
+                downloaded_path, metadata = await self._download_media(ctx.guild, source_url)
             if key == "ad_urls":
                 normalized_path = await self._normalize_ad_file(ctx.guild, downloaded_path)
             stored_path = normalized_path or downloaded_path
@@ -1457,6 +1473,8 @@ class RedAudioRadio(commands.Cog):
             entries = await self.config.guild(ctx.guild).get_attr(key)()
             entry = self._build_pool_entry(str(stored_path), track)
             entry.update({"managed_file": True, "source_url": source_url})
+            if not metadata.get("title"):
+                metadata["title"] = downloaded_path.stem.rsplit("-", 1)[0]
             if normalized_path:
                 entry["normalized_lufs"] = -10
                 entry["original_file"] = str(downloaded_path)
@@ -1571,22 +1589,22 @@ class RedAudioRadio(commands.Cog):
     @commands.guild_only()
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_normalize(self, ctx: commands.Context):
-        """Normalize existing downloaded ads, keeping their original files."""
+        """Normalize existing local ads, keeping their original files."""
         if ctx.guild.id in self._normalizing_guilds:
             return await self._send_notice(ctx, "Ad normalization is already running for this server.")
         self._normalizing_guilds.add(ctx.guild.id)
         progress = None
         try:
             async with self._library_change(ctx.guild):
-                progress = await self._send_notice(ctx, "Normalizing downloaded ads. This may take a while...")
+                progress = await self._send_notice(ctx, "Normalizing local ads. This may take a while...")
                 entries = await self.config.guild(ctx.guild).ad_urls()
                 updated = skipped = failed = 0
                 for entry in entries:
-                    if not isinstance(entry, dict) or not entry.get("managed_file") or entry.get("normalized_lufs") == -10:
+                    if isinstance(entry, dict) and entry.get("normalized_lufs") == -10:
                         skipped += 1
                         continue
-                    source = Path(self._normalize_track_source(entry.get("original_file") or self._entry_url(entry)))
-                    if not source.is_absolute() or not source.is_file():
+                    source = self._local_ad_path((entry.get("original_file") if isinstance(entry, dict) else None) or self._entry_url(entry))
+                    if source is None:
                         skipped += 1
                         continue
                     target = None
@@ -1598,7 +1616,7 @@ class RedAudioRadio(commands.Cog):
                             target.unlink(missing_ok=True)
                             skipped += 1
                             continue
-                        replacement = {**entry, "url": str(target), "normalized_lufs": -10,
+                        replacement = {**(entry if isinstance(entry, dict) else {"title": source.stem}), "url": str(target), "managed_file": True, "normalized_lufs": -10,
                                        "original_file": str(source)}
                         current[current.index(entry)] = replacement
                         save_attempted = True
@@ -1639,6 +1657,8 @@ class RedAudioRadio(commands.Cog):
     @commands.mod_or_permissions(manage_guild=True)
     async def adbreak_add(self, ctx: commands.Context, *, ad_url: str):
         """Add an ad track URL, local file path, or search query."""
+        if self._local_ad_path(ad_url):
+            return await self._download_and_store(ctx, ad_url, "ad_urls", "ad")
         async with self._library_change(ctx.guild):
             ad_entries = await self.config.guild(ctx.guild).ad_urls()
             normalized_source = self._normalize_track_source(ad_url)

@@ -24,7 +24,7 @@ def load_normalizer():
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg tools are not installed")
 class NormalizationTest(unittest.IsolatedAsyncioTestCase):
-    async def test_existing_library_updates_only_downloaded_ads(self):
+    async def test_existing_library_updates_local_ads(self):
         source_file = Path(__file__).resolve().parents[1] / "red_audio_radio" / "red_audio_radio.py"
         tree = ast.parse(source_file.read_text())
         method = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef) and node.name == "adbreak_normalize")
@@ -58,6 +58,7 @@ class NormalizationTest(unittest.IsolatedAsyncioTestCase):
             async def finish(ctx, progress, message): result.append(message)
             cog = SimpleNamespace(_normalizing_guilds=set(), _library_change=change, _send_notice=send,
                                   config=config, _normalize_track_source=lambda value: value,
+                                  _local_ad_path=lambda value: Path(value) if Path(value).is_file() else None,
                                   _entry_url=lambda entry: entry["url"], _normalize_ad_file=normalize,
                                   _finish_notice=finish)
             await namespace["adbreak_normalize"](cog, SimpleNamespace(guild=SimpleNamespace(id=1)))
@@ -66,7 +67,8 @@ class NormalizationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved[0]["normalized_lufs"], -10)
             self.assertEqual(saved[1]["title"], "Manual entry")
             self.assertEqual(original.read_bytes(), b"original")
-            self.assertIn("1 updated, 1 skipped", result[0])
+            self.assertEqual(saved[1]["normalized_lufs"], -10)
+            self.assertIn("2 updated, 0 skipped", result[0])
 
     async def test_real_normalization_keeps_source_and_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
